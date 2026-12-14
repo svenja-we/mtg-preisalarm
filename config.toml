@@ -1,0 +1,33 @@
+# MTG Preisalarm – Einstellungen
+# Änderungen hier wirken ab dem nächsten Lauf.
+
+[archidekt]
+# ID aus der Sammlungs-URL: https://archidekt.com/collection/v2/517766
+collection_id = 517766
+# Pause zwischen zwei Seitenabrufen in Sekunden (Archidekt bremst sonst mit HTTP 429)
+page_delay_seconds = 2.0
+
+[alarm]
+# Ein Alarm kommt nur, wenn ALLE drei Bedingungen erfüllt sind:
+min_increase_percent = 30   # Anstieg gegenüber dem Durchschnitt der letzten Tage, in %
+min_increase_eur = 3.0      # Anstieg in Euro
+min_price_eur = 1.0         # aktueller Preis muss mindestens so hoch sein
+# Über wie viele zurückliegende Tage der Vergleichswert gemittelt wird
+baseline_days = 7
+# Wurde eine Karte schon gemeldet, kommt innerhalb dieser Tage nur dann ein neuer Alarm,
+# wenn sie seit dem letzten Alarm noch einmal um die Schwellen oben gestiegen ist.
+cooldown_days = 7
+# Höchstens so viele Karten werden in einer Nachricht einzeln aufgeführt
+max_cards_in_message = 10
+
+[ntfy]
+server = "https://ntfy.sh"
+# Der Topic-Name kommt NICHT hierher, sondern als GitHub-Secret NTFY_TOPIC.
+# Bei Fehlern im Lauf (z. B. Archidekt nicht erreichbar) eine Warnung schicken?
+notify_on_error = true
+# Jeden Tag eine kurze Zusammenfassung schicken, auch ohne Alarm?
+daily_summary = false
+
+[history]
+# Wie viele Tage Preisverlauf gespeichert werden
+keep_days = 60
