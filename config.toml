@@ -1,9 +1,18 @@
 # MTG Preisalarm – Einstellungen
 # Änderungen hier wirken ab dem nächsten Lauf.
 
+# Sammlungen, die geprüft werden. Weitere Freunde: einfach einen weiteren [[collections]]-Block anhängen.
+# id = Zahl aus der Archidekt-URL: https://archidekt.com/collection/v2/517766
+# (die Sammlung muss dort auf „öffentlich“ stehen). name = Anzeige in Nachricht und Übersichtsseite.
+[[collections]]
+name = "Svenja"
+id = 517766
+
+[[collections]]
+name = "Mika"
+id = 743006
+
 [archidekt]
-# ID aus der Sammlungs-URL: https://archidekt.com/collection/v2/517766
-collection_id = 517766
 # Pause zwischen zwei Seitenabrufen in Sekunden (Archidekt bremst sonst mit HTTP 429)
 page_delay_seconds = 2.0
 

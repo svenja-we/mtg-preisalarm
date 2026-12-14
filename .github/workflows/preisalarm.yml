@@ -4,16 +4,25 @@ on:
   schedule:
     # täglich 05:17 UTC = 06:17 Uhr (Winter) bzw. 07:17 Uhr (Sommer) in Deutschland.
     # Cardmarket aktualisiert den Preis-Guide nachts gegen 02–03 Uhr.
+    # Der automatische Lauf nutzt die gespeicherte Sammlung und fragt Archidekt NICHT ab.
     - cron: "17 5 * * *"
   workflow_dispatch:
     inputs:
+      sammlung_neu_laden:
+        description: "Sammlung(en) neu von Archidekt laden (dauert pro Sammlung ca. 8–10 Minuten)"
+        type: boolean
+        default: false
+      nur_sammlung:
+        description: "Optional, nur mit Haken oben: nur diese Sammlung neu laden (z. B. mika). Leer = alle"
+        type: string
+        default: ""
       nur_testnachricht:
         description: "Nur eine Test-Nachricht an ntfy schicken"
         type: boolean
         default: false
 
 permissions:
-  contents: write   # damit der Preisverlauf ins Repo gespeichert werden kann
+  contents: write   # damit Preisverlauf und Übersichtsseite ins Repo gespeichert werden können
 
 concurrency:
   group: preisalarm
@@ -22,7 +31,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -40,14 +49,16 @@ jobs:
         if: ${{ !inputs.nur_testnachricht }}
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-        run: python preisalarm.py
+          SAMMLUNG_LADEN: ${{ inputs.sammlung_neu_laden && '--sammlung-laden' || '' }}
+          NUR_SAMMLUNG: ${{ inputs.nur_sammlung }}
+        run: python preisalarm.py $SAMMLUNG_LADEN ${NUR_SAMMLUNG:+--nur "$NUR_SAMMLUNG"}
 
-      - name: Preisverlauf speichern
+      - name: Preisverlauf und Übersichtsseite speichern
         if: ${{ always() && !inputs.nur_testnachricht }}
         run: |
           git config user.name "preisalarm-bot"
           git config user.email "preisalarm-bot@users.noreply.github.com"
-          git add data/
+          git add data/ docs/
           if git diff --cached --quiet; then
             echo "Keine Änderungen."
           else

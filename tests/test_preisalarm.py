@@ -9,8 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import preisalarm as pa  # noqa: E402
 
-CFG = tomllib.loads((Path(pa.__file__).parent / "config.toml").read_text(encoding="utf-8"))
+REAL_CFG = tomllib.loads((Path(pa.__file__).parent / "config.toml").read_text(encoding="utf-8"))
+CFG = {**REAL_CFG, "collections": [{"name": "Ich", "id": 1}]}   # Standard: eine Sammlung
 
+MIKA_ID = 222
+MIKA = [  # Mikas Sammlung: hat auch Rhystic Study (gleiche Karte wie du) und eine eigene Karte
+    ("sid-rhystic", "Rhystic Study", "pcy", "Normal", 3),
+    ("sid-mika", "Mikas Karte", "mh2", "Normal", 1),
+]
 COLLECTION = [  # (scryfall_id, name, set, modifier, qty)
     ("sid-rhystic", "Rhystic Study", "pcy", "Normal", 1),
     ("sid-rhystic", "Rhystic Study", "pcy", "Normal", 1),   # zweiter Eintrag (anderer Zustand)
@@ -19,30 +25,37 @@ COLLECTION = [  # (scryfall_id, name, set, modifier, qty)
     ("sid-etched", "Some Etched", "cmr", "Etched", 1),
     ("sid-token", "Unknown Token", "tc21", "Normal", 1),     # ohne Cardmarket-ID
 ]
-CM = {"sid-rhystic": 1001, "sid-sol": 1002, "sid-bulk": 1003, "sid-etched": 1004}
+CM = {"sid-rhystic": 1001, "sid-sol": 1002, "sid-bulk": 1003, "sid-etched": 1004, "sid-mika": 1005}
 
 
 class FakeNet:
     def __init__(self):
         self.guide = {}
         self.sent = []
+        self.archidekt_calls = 0
+        self.archidekt_ids = []
         self.scryfall_calls = 0
 
     def http(self, url, data=None, headers=None, **_):
         if "archidekt.com" in url:
+            self.archidekt_calls += 1
+            self.archidekt_ids.append(int(url.split("/collection/")[1].split("/")[0]))
             page = int(url.split("page=")[1])
             per = 4
-            rows = COLLECTION[(page - 1) * per: page * per]
+            source = MIKA if f"/collection/{MIKA_ID}/" in url else COLLECTION
+            rows = source[(page - 1) * per: page * per]
             res = [{"quantity": q, "modifier": m, "foil": m == "Foil",
                     "card": {"uid": s, "name": n, "collectorNumber": "1",
                              "edition": {"editioncode": st}}} for s, n, st, m, q in rows]
-            nxt = page * per < len(COLLECTION)
-            return json.dumps({"count": len(COLLECTION), "results": res,
+            nxt = page * per < len(source)
+            return json.dumps({"count": len(source), "results": res,
                                "next": f"x?page={page + 1}" if nxt else None}).encode()
         if "scryfall" in url:
             self.scryfall_calls += 1
             ids = [i["id"] for i in json.loads(data)["identifiers"]]
-            found = [{"id": i, "name": i, "set": "xxx", "cardmarket_id": CM[i],
+            found = [{"id": i, "name": i, "set": "xxx", "set_name": "Set X", "cardmarket_id": CM[i],
+                      "rarity": "rare", "color_identity": ["U"], "type_line": "Enchantment",
+                      "image_uris": {"normal": f"https://img/{i}.jpg"},
                       "purchase_uris": {"cardmarket": f"https://cm/{CM[i]}"}} for i in ids if i in CM]
             nf = [{"id": i} for i in ids if i not in CM]
             return json.dumps({"data": found, "not_found": nf}).encode()
@@ -60,17 +73,27 @@ class FakeNet:
 class Test(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        pa.DATA = Path(self.tmp.name)
+        pa.DATA = Path(self.tmp.name) / "data"
+        pa.DOCS = Path(self.tmp.name) / "docs"
         pa.os.environ["NTFY_TOPIC"] = "test-topic"
         self.net = FakeNet()
+        self.cfg = CFG
+
+    def two_owners(self):
+        self.cfg = {**CFG, "collections": [{"name": "Ich", "id": 1}, {"name": "Mika", "id": MIKA_ID}]}
+
+    def test_real_config_is_valid(self):
+        owners = pa.owners_from_config(REAL_CFG)
+        self.assertEqual([o["slug"] for o in owners][:1], ["ich"])
+        self.assertEqual(len({o["slug"] for o in owners}), len(owners))
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def day(self, date, prices):
+    def day(self, date, prices, refresh=False):
         self.net.guide = prices
         self.net.sent.clear()
-        rc = pa.run(CFG, date, http=self.net.http, sleep=lambda s: None)
+        rc = pa.run(self.cfg, date, http=self.net.http, sleep=lambda s: None, refresh_collection=refresh)
         self.assertEqual(rc, 0)
         return list(self.net.sent)
 
@@ -116,6 +139,89 @@ class Test(unittest.TestCase):
         # Tag 1: 2*10 + 5 + 4*0.2 + 8 = 33.80
         self.assertTrue(csv[1].startswith("2026-12-01;33.80;4;1"), csv[1])
 
+    BASE = {1001: (10.0, 30.0), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 1004: (None, 8.0), 1005: (4.0, 4.0)}
+
+    def test_two_collections_one_message_with_owners(self):
+        self.two_owners()
+        for d in range(1, 8):
+            self.assertEqual(self.day(f"2026-12-0{d}", self.BASE), [])
+        # Beide Sammlungen wurden geladen, Preisverlauf ist pro Karte gemeinsam
+        self.assertEqual(sorted(set(self.net.archidekt_ids)), [1, MIKA_ID])
+        hist = json.loads((pa.DATA / "history.json").read_text())
+        self.assertEqual(len(hist["prices"]["1001:nonfoil"]), 7)
+        # Rhystic (du 2×, Mika 3×) +50 %, Mikas Karte 4 -> 8 € (+100 %)
+        sent = self.day("2026-12-08", {**self.BASE, 1001: (15.0, 30.0), 1005: (8.0, 8.0)})
+        self.assertEqual(len(sent), 1, "alle Sammlungen in EINER Nachricht")
+        msg = sent[0]["message"]
+        self.assertIn("5× Rhystic Study (PCY) – Ich 2×, Mika 3×", msg)
+        self.assertIn("Mikas Karte (MH2) – Mika", msg)
+        self.assertIn("davon Ich +10,00 € · Mika +19,00 €", msg)   # 2×5 ; 3×5 + 1×4
+        log = json.loads((pa.DATA / "alerts_log.json").read_text())
+        self.assertEqual({tuple(x["owners"]) for x in log}, {("ich", "mika"), ("mika",)})
+        # Übersichtsseite: Mengen pro Besitzer, Wert pro Sammlung
+        site = json.loads((pa.DOCS / "data.json").read_text())
+        self.assertEqual([o["id"] for o in site["owners"]], ["ich", "mika"])
+        rh = next(c for c in site["cards"] if c["n"] == "Rhystic Study")
+        self.assertEqual((rh["q"], rh["o"]), (5, {"ich": 2, "mika": 3}))
+        self.assertEqual(site["value_by_owner"]["mika"][-1], ["2026-12-08", 3 * 15.0 + 8.0])
+        self.assertEqual(site["value_by_owner"]["ich"][-1][1] + site["value_by_owner"]["mika"][-1][1],
+                         site["value"][-1][1])
+
+    def test_single_collection_message_has_no_owner(self):
+        for d in range(1, 8):
+            self.day(f"2026-12-0{d}", self.BASE)
+        sent = self.day("2026-12-08", {**self.BASE, 1001: (15.0, 30.0)})
+        self.assertNotIn("Ich", sent[0]["message"])
+        self.assertNotIn("davon", sent[0]["message"])
+
+    def test_refresh_only_one_collection(self):
+        self.two_owners()
+        self.day("2026-12-01", self.BASE)
+        self.net.archidekt_ids.clear()
+        self.net.guide = self.BASE
+        pa.run(self.cfg, "2026-12-02", http=self.net.http, sleep=lambda s: None,
+               refresh_collection=True, only={"mika"})
+        self.assertEqual(set(self.net.archidekt_ids), {MIKA_ID})
+        meta = json.loads((pa.DATA / "collection_meta.json").read_text())
+        self.assertEqual((meta["ich"]["loaded"], meta["mika"]["loaded"]), ("2026-12-01", "2026-12-02"))
+        with self.assertRaises(ValueError):
+            pa.run(self.cfg, "2026-12-03", http=self.net.http, sleep=lambda s: None,
+                   refresh_collection=True, only={"gibtsnicht"})
+
+    def test_new_friend_added_later_and_broken_friend_does_not_stop_run(self):
+        self.day("2026-12-01", self.BASE)                  # nur du
+        self.two_owners()                                   # Mika kommt dazu
+        self.day("2026-12-02", self.BASE)
+        self.assertIn(MIKA_ID, self.net.archidekt_ids)      # Mika wird automatisch erstmalig geladen
+        site = json.loads((pa.DOCS / "data.json").read_text())
+        # Tag 1 gehörte komplett dir, ab Tag 2 gibt es beide
+        self.assertEqual(len(site["value_by_owner"]["ich"]), 2)
+        self.assertEqual(len(site["value_by_owner"]["mika"]), 1)
+        # Mikas Archidekt ist kaputt, es gibt aber einen Stand -> Warnung, Lauf geht weiter
+        orig = self.net.http
+
+        def broken(url, **kw):
+            if f"/collection/{MIKA_ID}/" in url:
+                raise pa.FetchError("HTTP 404")
+            return orig(url, **kw)
+        self.net.guide = self.BASE
+        self.net.sent.clear()
+        rc = pa.run(self.cfg, "2026-12-03", http=broken, sleep=lambda s: None, refresh_collection=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("Mika: Archidekt nicht lesbar", self.net.sent[0]["message"])
+
+    def test_legacy_files_are_migrated(self):
+        self.day("2026-12-01", self.BASE)
+        # alten Dateistand von vor der Umstellung nachbauen
+        (pa.DATA / "collection_ich.json").rename(pa.DATA / "collection.json")
+        (pa.DATA / "collection_meta.json").write_text('{"loaded":"2026-12-01","entries":4}')
+        self.net.archidekt_calls = 0
+        self.day("2026-12-02", self.BASE)
+        self.assertEqual(self.net.archidekt_calls, 0, "gespeicherter Stand muss weiter genutzt werden")
+        self.assertFalse((pa.DATA / "collection.json").exists())
+        meta = json.loads((pa.DATA / "collection_meta.json").read_text())
+        self.assertEqual(meta["ich"]["loaded"], "2026-12-01")
+
     def test_rerun_same_day_does_not_duplicate(self):
         base = {1001: (10.0, 30.0), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 1004: (None, 8.0)}
         self.day("2026-12-01", base)
@@ -134,10 +240,53 @@ class Test(unittest.TestCase):
             return orig(url, **kw)
         self.net.guide = base
         self.net.sent.clear()
-        rc = pa.run(CFG, "2026-12-02", http=broken, sleep=lambda s: None)
+        rc = pa.run(CFG, "2026-12-02", http=broken, sleep=lambda s: None, refresh_collection=True)
         self.assertEqual(rc, 0)
         self.assertEqual(len(self.net.sent), 1)
         self.assertIn("Hinweis", self.net.sent[0]["title"])
+
+    def test_collection_only_loaded_on_request(self):
+        base = {1001: (10.0, 30.0), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 1004: (None, 8.0)}
+        self.day("2026-12-01", base)                 # erster Lauf: kein Stand -> lädt
+        first = self.net.archidekt_calls
+        self.assertGreater(first, 0)
+        self.day("2026-12-02", base)                 # normaler Lauf: keine Abfrage
+        self.day("2026-12-03", base)
+        self.assertEqual(self.net.archidekt_calls, first)
+        self.day("2026-12-04", base, refresh=True)   # Haken gesetzt: lädt neu
+        self.assertGreater(self.net.archidekt_calls, first)
+        meta = json.loads((pa.DATA / "collection_meta.json").read_text())
+        self.assertEqual(meta["ich"]["loaded"], "2026-12-04")
+
+    def test_site_data(self):
+        base = {1001: (10.0, 30.0), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 1004: (None, 8.0)}
+        for d in range(1, 8):
+            self.day(f"2026-12-0{d}", base)
+        self.day("2026-12-08", {**base, 1001: (15.0, 30.0)})
+        site = json.loads((pa.DOCS / "data.json").read_text())
+        self.assertEqual(len(site["dates"]), 8)
+        self.assertEqual(len(site["value"]), 8)
+        self.assertEqual(len(site["alerts"]), 1)
+        top = site["cards"][0]
+        self.assertEqual(top["n"], "Rhystic Study")          # 2 × 15 € = höchster Gesamtwert
+        self.assertEqual(top["q"], 2)
+        self.assertEqual(top["img"], "https://img/sid-rhystic.jpg")
+        self.assertEqual(top["h"][-1], 15.0)
+        self.assertEqual(top["t"], "Enchantment")
+        self.assertEqual(len(site["cards"]), 4)
+
+    def test_mapping_upgrade_refetches_old_entries(self):
+        old = {"sid-sol": {"cm": 1002, "name": "Sol Ring", "set": "C21", "checked": "2026-12-01"}}
+        coll = [{"scryfall_id": "sid-sol"}]
+        m = pa.update_mapping(coll, old, "2026-12-02", http=self.net.http, sleep=lambda s: None)
+        self.assertEqual(m["sid-sol"]["v"], pa.MAP_VERSION)
+        self.assertEqual(m["sid-sol"]["img"], "https://img/sid-sol.jpg")
+
+    def test_main_type(self):
+        self.assertEqual(pa.main_type("Artifact Creature — Golem"), "Creature")
+        self.assertEqual(pa.main_type("Legendary Planeswalker — Jace"), "Planeswalker")
+        self.assertEqual(pa.main_type("Basic Land — Island"), "Land")
+        self.assertEqual(pa.main_type("Instant // Sorcery"), "Instant")
 
     def test_history_pruning(self):
         h = {"dates": [], "prices": {}}

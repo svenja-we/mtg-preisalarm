@@ -1,17 +1,19 @@
 # MTG Preisalarm
 
-Prüft einmal am Tag deine Archidekt-Sammlung gegen die aktuellen **Cardmarket-Trendpreise**
-und schickt dir eine Push-Nachricht aufs Handy, wenn eine Karte stark im Preis steigt.
+Prüft einmal am Tag deine Archidekt-Sammlung gegen die aktuellen **Cardmarket-Trendpreise**,
+schickt dir eine Push-Nachricht aufs Handy, wenn eine Karte stark im Preis steigt, und baut eine
+**Übersichtsseite** mit Kartenbildern, Wertverlauf, Gewinnern/Verlierern und Statistiken.
 
 **So funktioniert es:**
-Archidekt (Sammlung) → Scryfall (Cardmarket-Produkt-ID je Druck) → Cardmarket-Preis-Guide (täglich) → Vergleich mit den letzten Tagen → ntfy (Push)
+Archidekt (Sammlung, nur auf Wunsch) → Scryfall (Cardmarket-ID, Bild, Farbe, Typ) → Cardmarket-Preis-Guide (täglich)
+→ Vergleich mit den letzten Tagen → ntfy (Push) + Übersichtsseite (GitHub Pages)
 
 Die Preise kommen direkt aus der öffentlichen Preisliste von Cardmarket, nicht aus Archidekt.
 Foil-Karten werden mit dem Foil-Trend bewertet. Etched und andere Sonderfinishes zählen dabei als Foil.
 
 ---
 
-## Einrichtung (ca. 10 Minuten)
+## Einrichtung (ca. 15 Minuten)
 
 ### 1. ntfy aufs Handy
 1. Installiere die App **ntfy** (App Store / Google Play, kostenlos).
@@ -20,11 +22,12 @@ Foil-Karten werden mit dem Foil-Trend bewertet. Etched und andere Sonderfinishes
 3. Server bleibt `ntfy.sh`.
 
 ### 2. GitHub-Repo anlegen
-1. Auf github.com einloggen → **New repository** → Name z. B. `mtg-preisalarm` → **Private** → *Create*.
+1. Auf github.com einloggen → **New repository** → Name z. B. `mtg-preisalarm` → **Public** → *Create*.
+   (Öffentlich, damit GitHub Pages kostenlos ist. Der ntfy-Name bleibt als Secret trotzdem unsichtbar.)
 2. **Add file → Upload files** und den kompletten Inhalt dieses Ordners hochladen
    (auch den Ordner `.github` – falls dein Betriebssystem ihn versteckt: unter macOS `Cmd+Shift+.`,
    unter Windows „Ausgeblendete Elemente“ einblenden).
-   Prüfe danach, dass im Repo die Datei `.github/workflows/preisalarm.yml` zu sehen ist.
+   Prüfe danach, dass im Repo die Dateien `.github/workflows/preisalarm.yml` und `docs/index.html` zu sehen sind.
 
 ### 3. ntfy-Topic als Secret eintragen
 Repo → **Settings → Secrets and variables → Actions → New repository secret**
@@ -34,27 +37,57 @@ Repo → **Settings → Secrets and variables → Actions → New repository sec
 ### 4. Schreibrechte für den Workflow
 Repo → **Settings → Actions → General → Workflow permissions** → **Read and write permissions** → *Save*.
 
-### 5. Testen
+### 5. Übersichtsseite einschalten
+Repo → **Settings → Pages** → *Source*: **Deploy from a branch** → Branch **main**, Ordner **/docs** → *Save*.
+Nach ein bis zwei Minuten steht oben die Adresse, z. B. `https://DEIN-NAME.github.io/mtg-preisalarm/`.
+Die Seite zeigt Daten, sobald der erste Lauf (Schritt 6) durch ist.
+
+### 6. Testen und erster Lauf
 Repo → **Actions** → links **MTG Preisalarm** → **Run workflow**
 - erst mit Haken bei *Nur eine Test-Nachricht* → aufs Handy sollte „✅ MTG Preisalarm eingerichtet“ kommen
-- dann ohne Haken → der erste echte Lauf (dauert ca. 8–10 Minuten, weil Archidekt langsam abgefragt wird)
+- dann mit Haken bei **Sammlung neu laden** → der erste echte Lauf (ca. 8–10 Minuten)
 
 Danach läuft es automatisch jeden Morgen.
 
 ---
 
+## Sammlung aktualisieren
+
+Der tägliche automatische Lauf liest Archidekt **nicht** neu ein, sondern rechnet mit dem zuletzt
+gespeicherten Stand deiner Sammlung. Wenn du Karten in Archidekt hinzugefügt oder entfernt hast:
+
+**Actions → MTG Preisalarm → Run workflow → Haken bei „Sammlung neu laden“ → Run workflow**
+
+Bei mehreren Sammlungen werden standardmäßig alle neu geladen. Um nur eine neu zu laden, trägst du zusätzlich
+ihren Namen (z. B. `mika`) im Feld „nur_sammlung“ ein.
+
+## Mehrere Sammlungen (z. B. Freunde)
+
+In `config.toml` steht pro Sammlung ein `[[collections]]`-Block (Name + Archidekt-ID, die Sammlung muss dort
+öffentlich sein). Aktuell: **Ich** und **Mika**. Weitere Freunde: Block kopieren, Name und ID ändern.
+
+- **Nachricht:** Alle Sammlungen laufen durch dieselbe Prüfung und kommen in **einer** ntfy-Nachricht. Dahinter
+  steht, wem die Karte gehört (`– Mika` bzw. `– Ich 2×, Mika 3×`), plus der Wertzuwachs pro Person.
+- **Übersichtsseite:** Oben schaltest du zwischen *Alle / Ich / Mika* um. Das filtert alles (Wert, Verlauf, Bewegungen,
+  Galerie, Aufschlüsselung, Alarme). Die Auswahl steht in der Adresse, z. B. `…/?sammlung=mika`.
+- Eine neu hinzugefügte Sammlung wird beim nächsten Lauf automatisch einmal eingelesen.
+- Ist eine Sammlung nicht erreichbar, läuft der Rest trotzdem, und du bekommst einen Hinweis.
+
+Oben auf der Übersichtsseite steht, wann die Sammlung zuletzt eingelesen wurde.
+(Ausnahme: Gibt es noch gar keinen gespeicherten Stand, lädt der Lauf sie einmal automatisch.)
+
 ## Gut zu wissen
 
-- **Die ersten Tage gibt es keine Alarme.** Das Skript braucht erst einen Preisverlauf als Vergleich.
-  Ab dem 2. Tag wird verglichen, mit voller Aussagekraft nach etwa einer Woche.
+- **Die ersten Tage gibt es keine Alarme und kaum Bewegungen auf der Seite.** Das Skript braucht erst
+  einen Preisverlauf als Vergleich. Ab dem 2. Tag wird verglichen, mit voller Aussagekraft nach etwa einer Woche.
 - **Alarm-Regel** (in `config.toml` änderbar): mindestens +30 % **und** +3 € gegenüber dem Median der
   letzten 7 Tage, aktueller Preis mindestens 1 €. Dieselbe Karte wird innerhalb von 7 Tagen nur erneut
   gemeldet, wenn sie seitdem noch einmal deutlich gestiegen ist.
 - **Zustand und Sprache** unterscheidet der Cardmarket-Preis-Guide nicht. Es ist der allgemeine Trendpreis.
-- **Fehler**: Ist Archidekt einmal nicht erreichbar, wird mit dem letzten Stand der Sammlung gerechnet und
+- **Fehler**: Ist Archidekt beim Neuladen nicht erreichbar, wird mit dem gespeicherten Stand gerechnet und
   du bekommst einen Hinweis. Schlägt der ganze Lauf fehl, kommt eine ❌-Nachricht (und GitHub schickt eine E-Mail).
-- **Kosten**: Bei einem privaten Repo verbraucht der Job ca. 10 Minuten pro Tag, das liegt deutlich im
-  kostenlosen Kontingent von GitHub.
+- **Kosten**: In einem öffentlichen Repo sind GitHub Actions und GitHub Pages kostenlos.
+- **Öffentlich heißt**: Wer die Adresse der Seite oder des Repos kennt, sieht deine Sammlung mit Preisverlauf.
 
 ## Dateien
 
@@ -62,9 +95,13 @@ Danach läuft es automatisch jeden Morgen.
 |---|---|
 | `preisalarm.py` | das Skript (nur Python-Standardbibliothek) |
 | `config.toml` | Schwellen, Sammlungs-ID, Optionen |
-| `.github/workflows/preisalarm.yml` | täglicher Zeitplan bei GitHub |
-| `data/history.json` | Preisverlauf (wird automatisch gepflegt) |
+| `.github/workflows/preisalarm.yml` | täglicher Zeitplan bei GitHub, Haken „Sammlung neu laden“ |
+| `docs/index.html` | die Übersichtsseite |
+| `docs/data.json` | Daten für die Seite (wird automatisch erzeugt) |
+| `data/collection_<name>.json` | gespeicherter Stand je Sammlung |
+| `data/wert_verlauf_owner.json` | Gesamtwert pro Sammlung und Tag |
+| `data/history.json` | Preisverlauf (60 Tage) |
 | `data/wert_verlauf.csv` | Gesamtwert der Sammlung pro Tag |
-| `data/scryfall_map.json` | Zuordnung Scryfall → Cardmarket (Cache) |
-| `data/alert_state.json` | welche Karte wann gemeldet wurde |
+| `data/scryfall_map.json` | Zuordnung Scryfall → Cardmarket, Bilder, Farben (Cache) |
+| `data/alert_state.json`, `data/alerts_log.json` | welche Karte wann gemeldet wurde |
 | `tests/` | Offline-Tests: `python -m unittest discover tests` |

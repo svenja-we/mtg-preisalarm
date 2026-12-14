@@ -14,6 +14,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import statistics
 import sys
 import time
@@ -24,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
+DOCS = ROOT / "docs"  # wird von GitHub Pages als Website ausgeliefert
 USER_AGENT = "mtg-preisalarm/1.0 (privates Sammlungs-Tool)"
 
 ARCHIDEKT_URL = "https://archidekt.com/api/collection/{cid}/?page={page}"
@@ -99,6 +101,52 @@ def save_json(name: str, obj, *, pretty: bool = False) -> None:
     tmp.replace(p)
 
 
+# --------------------------------------------------------------------------- 0. Sammlungen / Besitzer
+
+def slugify(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower().replace("ä", "ae").replace("ö", "oe")
+                  .replace("ü", "ue").replace("ß", "ss")).strip("-")
+    return slug or "sammlung"
+
+
+def owners_from_config(cfg: dict) -> list[dict]:
+    """[{slug, name, id}] aus [[collections]]; alte Configs mit archidekt.collection_id gehen weiter."""
+    cols = cfg.get("collections")
+    if not cols:
+        cols = [{"name": "Ich", "id": cfg["archidekt"]["collection_id"]}]
+    owners, seen = [], set()
+    for c in cols:
+        slug = slugify(str(c.get("slug") or c["name"]))
+        if slug in seen:
+            raise ValueError(f"Sammlung '{c['name']}' kommt doppelt vor (gleicher Kurzname '{slug}')")
+        seen.add(slug)
+        owners.append({"slug": slug, "name": str(c["name"]), "id": int(c["id"])})
+    return owners
+
+
+def load_collection(owner: dict, is_first: bool) -> list[dict]:
+    """Gespeicherter Stand einer Sammlung. Übernimmt die alte data/collection.json für die erste."""
+    name = f"collection_{owner['slug']}.json"
+    coll = load_json(name, None)
+    if coll is None:
+        legacy = DATA / "collection.json"
+        if is_first and legacy.exists():
+            coll = load_json("collection.json", [])
+            save_json(name, coll)
+            legacy.unlink()
+        else:
+            coll = []
+    return coll
+
+
+def load_meta(owners: list[dict]) -> dict:
+    """{slug: {"loaded": Datum, "entries": n}}; das alte flache Format gehört der ersten Sammlung."""
+    meta = load_json("collection_meta.json", {})
+    if "loaded" in meta:
+        meta = {owners[0]["slug"]: meta}
+    return meta
+
+
 # --------------------------------------------------------------------------- 1. Archidekt
 
 def finish_of(entry: dict) -> str:
@@ -157,7 +205,7 @@ def update_mapping(collection: list[dict], mapping: dict, today: str,
     for c in collection:
         sid = c["scryfall_id"]
         m = mapping.get(sid)
-        if m is None:
+        if m is None or (m.get("cm") and m.get("v", 1) < MAP_VERSION):
             todo.append(sid)
         elif m.get("cm") is None:
             checked = dt.date.fromisoformat(m.get("checked", "2000-01-01"))
@@ -173,18 +221,44 @@ def update_mapping(collection: list[dict], mapping: dict, today: str,
         body = json.loads(http(SCRYFALL_COLLECTION_URL, data=payload,
                                headers={"Content-Type": "application/json"}))
         for card in body.get("data", []):
-            mapping[card["id"]] = {
-                "cm": card.get("cardmarket_id"),
-                "name": card.get("name"),
-                "set": (card.get("set") or "").upper(),
-                "url": (card.get("purchase_uris") or {}).get("cardmarket"),
-                "checked": today,
-            }
+            mapping[card["id"]] = scryfall_entry(card, today)
         for nf in body.get("not_found", []):
             if nf.get("id"):
                 mapping[nf["id"]] = {"cm": None, "checked": today}
         sleep(0.15)  # Scryfall bittet um 50–100 ms Abstand
     return mapping
+
+
+MAP_VERSION = 2  # Version 2: zusätzlich Bild, Farbe, Seltenheit, Typ für die Übersichtsseite
+
+
+def scryfall_entry(card: dict, today: str) -> dict:
+    faces = card.get("card_faces") or []
+    imgs = card.get("image_uris") or (faces[0].get("image_uris") if faces else None) or {}
+    type_line = card.get("type_line") or (faces[0].get("type_line") if faces else "") or ""
+    colors = card.get("color_identity")
+    return {
+        "v": MAP_VERSION,
+        "cm": card.get("cardmarket_id"),
+        "name": card.get("name"),
+        "set": (card.get("set") or "").upper(),
+        "set_name": card.get("set_name"),
+        "url": (card.get("purchase_uris") or {}).get("cardmarket"),
+        "img": imgs.get("normal"),
+        "colors": "".join(colors) if colors is not None else "",
+        "rarity": card.get("rarity"),
+        "type": main_type(type_line),
+        "checked": today,
+    }
+
+
+def main_type(type_line: str) -> str:
+    left = type_line.split("—")[0].split("//")[0]
+    for t in ("Creature", "Planeswalker", "Battle", "Instant", "Sorcery", "Artifact",
+              "Enchantment", "Land"):
+        if t in left:
+            return t
+    return "Sonstiges"
 
 
 # --------------------------------------------------------------------------- 3. Cardmarket-Preise
@@ -256,12 +330,26 @@ def baseline(history: dict, key: str, today: str, days: int) -> float | None:
 
 # --------------------------------------------------------------------------- 5. Alarme
 
+def merge_owners(cards: list[dict]) -> list[dict]:
+    """Fasst gleiche Karten (Produkt + Finish) aus mehreren Sammlungen zusammen.
+    Ergebnis: Menge = Summe, "owners" = {slug: Menge} in Reihenfolge der Sammlungen."""
+    merged: dict[str, dict] = {}
+    for c in cards:
+        m = merged.get(c["key"])
+        if m is None:
+            m = merged[c["key"]] = {**c, "quantity": 0, "owners": {}}
+        m["quantity"] += c["quantity"]
+        owner = c.get("owner", "")
+        m["owners"][owner] = m["owners"].get(owner, 0) + c["quantity"]
+    return list(merged.values())
+
+
 def find_alerts(cards: list[dict], history: dict, state: dict, today: str, cfg: dict) -> list[dict]:
     a = cfg["alarm"]
     pct, eur, min_price = a["min_increase_percent"], a["min_increase_eur"], a["min_price_eur"]
     today_d = dt.date.fromisoformat(today)
     alerts = []
-    for c in cards:
+    for c in merge_owners(cards):
         key, now = c["key"], c["price"]
         if now is None or now < min_price:
             continue
@@ -286,25 +374,40 @@ def fmt_eur(v: float) -> str:
     return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def card_label(c: dict) -> str:
+def card_label(c: dict, names: dict | None = None) -> str:
+    """names = {slug: Anzeigename}; nur bei mehreren Sammlungen übergeben -> Besitzer dahinter."""
     fin = FINISH_LABEL[c["finish"]]
     extra = f", {fin}" if fin else ""
     qty = f"{c['quantity']}× " if c["quantity"] > 1 else ""
-    return f"{qty}{c['name']} ({c['set']}{extra})"
+    label = f"{qty}{c['name']} ({c['set']}{extra})"
+    owners = c.get("owners") or {}
+    if names and owners:
+        if len(owners) == 1:
+            label += f" – {names.get(next(iter(owners)), '?')}"
+        else:
+            label += " – " + ", ".join(f"{names.get(o, '?')} {q}×" for o, q in owners.items())
+    return label
 
 
-def build_alert_message(alerts: list[dict], max_cards: int) -> tuple[str, str]:
+def build_alert_message(alerts: list[dict], max_cards: int, names: dict | None = None) -> tuple[str, str]:
     n = len(alerts)
     title = (f"📈 {alerts[0]['name']} +{alerts[0]['change_pct']:.0f} %" if n == 1
              else f"📈 {n} Karten stark gestiegen")
     lines = []
     for c in alerts[:max_cards]:
-        lines.append(f"{card_label(c)}: {fmt_eur(c['baseline'])} → {fmt_eur(c['price'])} "
+        lines.append(f"{card_label(c, names)}: {fmt_eur(c['baseline'])} → {fmt_eur(c['price'])} "
                      f"(+{c['change_pct']:.0f} %)")
     if n > max_cards:
         lines.append(f"… und {n - max_cards} weitere")
     gain = sum((c["price"] - c["baseline"]) * c["quantity"] for c in alerts)
     lines.append(f"Wertzuwachs dieser Karten: +{fmt_eur(gain)}")
+    if names:
+        per_owner: dict[str, float] = {}
+        for c in alerts:
+            for o, q in (c.get("owners") or {}).items():
+                per_owner[o] = per_owner.get(o, 0.0) + (c["price"] - c["baseline"]) * q
+        if per_owner:
+            lines.append("davon " + " · ".join(f"{names.get(o, '?')} +{fmt_eur(v)}" for o, v in per_owner.items()))
     return title, "\n".join(lines)
 
 
@@ -330,49 +433,84 @@ def notify(cfg: dict, title: str, message: str, *, tags=None, priority: int = 3,
 
 # --------------------------------------------------------------------------- Ablauf
 
-def run(cfg: dict, today: str, http=http_request, sleep=time.sleep) -> int:
+def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_collection: bool = False,
+        only: set[str] | None = None) -> int:
+    """only = Kurznamen der Sammlungen, die beim Neuladen berücksichtigt werden (None = alle)."""
     warnings = []
+    owners = owners_from_config(cfg)
+    multi = len(owners) > 1
+    names = {o["slug"]: o["name"] for o in owners}
+    only = {x.strip().lower() for x in only} if only else None
+    if only:
+        unknown = only - {o["slug"] for o in owners} - {o["name"].lower() for o in owners}
+        if unknown:
+            raise ValueError(f"Unbekannte Sammlung: {', '.join(sorted(unknown))} "
+                             f"(bekannt: {', '.join(o['name'] for o in owners)})")
 
-    # 1. Sammlung
-    log("1/5 Sammlung von Archidekt laden …")
-    try:
-        collection = fetch_collection(cfg["archidekt"]["collection_id"],
-                                      cfg["archidekt"]["page_delay_seconds"], http=http, sleep=sleep)
-        if not collection:
-            raise FetchError("Archidekt lieferte eine leere Sammlung")
-        save_json("collection.json", collection)
-    except FetchError as e:
-        collection = load_json("collection.json", [])
-        if not collection:
-            raise
-        warnings.append(f"Archidekt nicht lesbar ({e}) – nutze den Stand vom letzten Lauf.")
-        log("  " + warnings[-1])
+    # 1. Sammlungen – nur auf Wunsch neu von Archidekt laden, sonst gespeicherten Stand nutzen
+    meta = load_meta(owners)
+    collections: dict[str, list[dict]] = {}
+    first_error = None
+    for i, o in enumerate(owners):
+        slug, who = o["slug"], (f"'{o['name']}' " if multi else "")
+        coll = load_collection(o, i == 0)
+        wanted = refresh_collection and (only is None or slug in only or o["name"].lower() in only)
+        if wanted or not coll:
+            why = "auf Wunsch" if wanted else "noch kein gespeicherter Stand vorhanden"
+            log(f"1/5 Sammlung {who}von Archidekt laden ({why}) …")
+            try:
+                fresh = fetch_collection(o["id"], cfg["archidekt"]["page_delay_seconds"], http=http, sleep=sleep)
+                if not fresh:
+                    raise FetchError("Archidekt lieferte eine leere Sammlung")
+                coll = fresh
+                save_json(f"collection_{slug}.json", coll)
+                meta[slug] = {"loaded": today, "entries": len(coll)}
+            except FetchError as e:
+                first_error = first_error or e
+                if coll:
+                    warnings.append(f"{o['name'] + ': ' if multi else ''}Archidekt nicht lesbar ({e}) "
+                                    f"– nutze den gespeicherten Stand.")
+                else:
+                    warnings.append(f"{o['name'] + ': ' if multi else ''}Archidekt nicht lesbar ({e}) "
+                                    f"und noch kein gespeicherter Stand – Sammlung wird übersprungen.")
+                log("  " + warnings[-1])
+        else:
+            log(f"1/5 Gespeicherte Sammlung {who}nutzen (Stand {meta.get(slug, {}).get('loaded', 'unbekannt')}, "
+                f"{len(coll)} Karten/Finishes) – Archidekt wird nicht abgefragt")
+        collections[slug] = coll
+    if not any(collections.values()):
+        raise first_error or FetchError("Keine Sammlung vorhanden")
+    save_json("collection_meta.json", meta, pretty=True)
 
-    # 2. Zuordnung
+    # 2. Zuordnung (einmal für alle Sammlungen)
     log("2/5 Cardmarket-IDs über Scryfall zuordnen …")
-    mapping = update_mapping(collection, load_json("scryfall_map.json", {}), today, http=http, sleep=sleep)
+    everything = [e for coll in collections.values() for e in coll]
+    mapping = update_mapping(everything, load_json("scryfall_map.json", {}), today, http=http, sleep=sleep)
     save_json("scryfall_map.json", mapping)
 
     # 3. Preis-Guide
     log("3/5 Cardmarket-Preis-Guide laden …")
-    wanted = {m["cm"] for m in mapping.values() if m.get("cm")}
-    guide, created = parse_price_guide(http(PRICE_GUIDE_URL, headers={"Accept": "*/*"}), wanted)
+    wanted_ids = {m["cm"] for m in mapping.values() if m.get("cm")}
+    guide, created = parse_price_guide(http(PRICE_GUIDE_URL, headers={"Accept": "*/*"}), wanted_ids)
     log(f"  Preis-Guide vom {created}: {len(guide)} deiner Produkte gefunden")
 
     cards, prices_today, unmapped, unpriced = [], {}, 0, 0
-    for c in collection:
-        m = mapping.get(c["scryfall_id"]) or {}
-        cm = m.get("cm")
-        if not cm:
-            unmapped += 1
-            continue
-        price = (guide.get(cm) or {}).get(c["finish"])
-        if price is None:
-            unpriced += 1
-            continue
-        key = f"{cm}:{c['finish']}"
-        prices_today[key] = price
-        cards.append({**c, "key": key, "cm": cm, "price": price, "url": m.get("url")})
+    owner_total = {o["slug"]: 0.0 for o in owners}
+    for slug, coll in collections.items():
+        for c in coll:
+            m = mapping.get(c["scryfall_id"]) or {}
+            cm = m.get("cm")
+            if not cm:
+                unmapped += 1
+                continue
+            price = (guide.get(cm) or {}).get(c["finish"])
+            if price is None:
+                unpriced += 1
+                continue
+            key = f"{cm}:{c['finish']}"
+            prices_today[key] = price
+            owner_total[slug] += price * c["quantity"]
+            cards.append({**c, "owner": slug, "key": key, "cm": cm, "price": price, "url": m.get("url")})
 
     # 4. Verlauf + Alarme (Alarme gegen den Verlauf VOR heute prüfen)
     log("4/5 Verlauf aktualisieren und Alarme prüfen …")
@@ -382,31 +520,92 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep) -> int:
     history = update_history(history, today, prices_today, cfg["history"]["keep_days"])
     save_json("history.json", history)
 
-    total = sum(c["price"] * c["quantity"] for c in cards)
+    total = sum(owner_total.values())
     write_summary(today, total, len(cards), unmapped + unpriced)
-    log(f"  Sammlungswert (Trend): {fmt_eur(total)} – {len(cards)} Karten bewertet, "
+    write_owner_values(today, owner_total)
+    per = f" ({', '.join(f'{names[s]} {fmt_eur(v)}' for s, v in owner_total.items())})" if multi else ""
+    log(f"  Sammlungswert (Trend): {fmt_eur(total)}{per} – {len(cards)} Karten bewertet, "
         f"{unmapped} ohne Cardmarket-ID, {unpriced} ohne Preis")
 
     # 5. Benachrichtigen
     log("5/5 Benachrichtigungen …")
     if alerts:
-        title, msg = build_alert_message(alerts, cfg["alarm"]["max_cards_in_message"])
+        title, msg = build_alert_message(alerts, cfg["alarm"]["max_cards_in_message"], names if multi else None)
         log(f"  {len(alerts)} Alarm(e):\n" + msg)
         notify(cfg, title, msg, tags=["chart_with_upwards_trend"], priority=4,
                click=alerts[0].get("url") if len(alerts) == 1 else None, http=http)
         for a_ in alerts:
             state[a_["key"]] = {"date": today, "price": a_["price"]}
         save_json("alert_state.json", state, pretty=True)
+        alert_log = [x for x in load_json("alerts_log.json", []) if x["date"] != today]
+        alert_log += [{"date": today, "key": a_["key"], "name": a_["name"], "set": a_["set"],
+                       "finish": a_["finish"], "from": round(a_["baseline"], 2), "to": a_["price"],
+                       "owners": list(a_["owners"])}
+                      for a_ in alerts]
+        save_json("alerts_log.json", alert_log[-500:], pretty=True)
     else:
         log("  Keine auffälligen Preissprünge.")
         if cfg["ntfy"].get("daily_summary"):
             notify(cfg, "MTG Preisalarm: alles ruhig",
-                   f"Sammlungswert: {fmt_eur(total)} ({len(cards)} Karten bewertet)", tags=["card_index"],
+                   f"Sammlungswert: {fmt_eur(total)}{per} ({len(cards)} Karten bewertet)", tags=["card_index"],
                    priority=2, http=http)
 
     if warnings and cfg["ntfy"].get("notify_on_error"):
         notify(cfg, "⚠️ MTG Preisalarm: Hinweis", "\n".join(warnings), tags=["warning"], http=http)
+
+    build_site_data(cards, mapping, history, today, created, unmapped + unpriced, owners, meta)
     return 0
+
+
+def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
+                    guide_created: str | None, missing: int, owners: list[dict], meta: dict) -> None:
+    """Schreibt docs/data.json für die Übersichtsseite."""
+    by_key: dict[str, dict] = {}
+    for c in cards:
+        m = mapping.get(c["scryfall_id"]) or {}
+        row = by_key.get(c["key"])
+        if row is None:
+            row = by_key[c["key"]] = {
+                "k": c["key"], "n": c["name"], "s": c["set"], "sn": m.get("set_name") or c["set"],
+                "cn": c.get("collector_number", ""), "f": 1 if c["finish"] == "foil" else 0,
+                "q": 0, "o": {}, "p": c["price"], "img": m.get("img"), "u": m.get("url"),
+                "c": m.get("colors", ""), "r": m.get("rarity", ""), "t": m.get("type", "Sonstiges"),
+                "h": history["prices"].get(c["key"], []),
+            }
+        row["q"] += c["quantity"]
+        row["o"][c["owner"]] = row["o"].get(c["owner"], 0) + c["quantity"]
+    value_rows = []
+    p = DATA / "wert_verlauf.csv"
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines()[1:]:
+            d, v, *_ = line.split(";")
+            value_rows.append([d, float(v)])
+    # Wert pro Sammlung. Tage vor Einführung mehrerer Sammlungen gehören komplett der ersten.
+    owner_values = load_json("wert_verlauf_owner.json", {})
+    value_by_owner: dict[str, list] = {o["slug"]: [] for o in owners}
+    for d, total in value_rows:
+        if d in owner_values:
+            for slug, v in owner_values[d].items():
+                if slug in value_by_owner:
+                    value_by_owner[slug].append([d, v])
+        else:
+            value_by_owner[owners[0]["slug"]].append([d, total])
+    site = {
+        "generated": today,
+        "guide": guide_created,
+        "owners": [{"id": o["slug"], "name": o["name"], "loaded": (meta.get(o["slug"]) or {}).get("loaded")}
+                   for o in owners],
+        "missing": missing,
+        "dates": history["dates"],
+        "value": value_rows,
+        "value_by_owner": value_by_owner,
+        "alerts": load_json("alerts_log.json", [])[-100:],
+        "cards": sorted(by_key.values(), key=lambda x: -x["p"] * x["q"]),
+    }
+    DOCS.mkdir(parents=True, exist_ok=True)
+    (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),
+                                    encoding="utf-8")
+    log(f"  Übersichtsseite: {len(by_key)} Karten in docs/data.json")
 
 
 def write_summary(today: str, total: float, priced: int, missing: int) -> None:
@@ -418,9 +617,20 @@ def write_summary(today: str, total: float, priced: int, missing: int) -> None:
     p.write_text("\n".join(rows) + "\n", encoding="utf-8")
 
 
+def write_owner_values(today: str, owner_total: dict[str, float]) -> None:
+    """data/wert_verlauf_owner.json: {Datum: {Sammlung: Wert}}"""
+    values = load_json("wert_verlauf_owner.json", {})
+    values[today] = {slug: round(v, 2) for slug, v in owner_total.items()}
+    save_json("wert_verlauf_owner.json", values, pretty=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MTG Preisalarm")
     ap.add_argument("--test-notification", action="store_true", help="nur eine Test-Nachricht an ntfy schicken")
+    ap.add_argument("--sammlung-laden", action="store_true",
+                    help="Sammlung(en) neu von Archidekt laden (sonst wird der gespeicherte Stand genutzt)")
+    ap.add_argument("--nur", action="append", default=[], metavar="NAME",
+                    help="mit --sammlung-laden: nur diese Sammlung neu laden (mehrfach möglich, z. B. --nur mika)")
     args = ap.parse_args()
     cfg = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))
 
@@ -430,7 +640,7 @@ def main() -> int:
 
     today = dt.datetime.now(dt.timezone.utc).date().isoformat()
     try:
-        return run(cfg, today)
+        return run(cfg, today, refresh_collection=args.sammlung_laden, only=set(args.nur) or None)
     except Exception as e:  # noqa: BLE001 – jede Störung soll gemeldet werden
         log(f"FEHLER: {e}")
         if cfg["ntfy"].get("notify_on_error"):
