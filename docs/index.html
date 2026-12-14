@@ -298,6 +298,11 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
 
 <script>
 "use strict";
+// Scryfall-Links ohne Tracking-Angaben, auf die deutsche Cardmarket-Seite
+const cmLink = u => {
+  const id = /[?&]idProduct=(\d+)/.exec(u);
+  return id ? `https://www.cardmarket.com/de/Magic/Products?idProduct=${id[1]}` : u;
+};
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const eur = v => v == null ? "–" : v.toLocaleString("de-DE", {style: "currency", currency: "EUR"});
@@ -546,7 +551,7 @@ function openCard(k) {
     <div><h2>${esc(c.n)}</h2><div class="muted">${esc(c.sn)} (${esc(c.s)} #${esc(c.cn)})${c.f ? ' <span class="foil-tag">Foil</span>' : ""}</div>
       <div class="facts"><div><b>${eur(c.p)}</b><span>Trend pro Stück</span></div><div><b>${c.q}×</b><span>${multi() && !OWNER ? esc(Object.entries(c.o).map(([o, q]) => `${ownerName(o)} ${q}×`).join(", ")) : "in der Sammlung"}</span></div><div><b>${eur(c.p * c.q)}</b><span>zusammen</span></div>${facts}</div>
       <h3>Preisverlauf</h3><div class="chart-wrap" id="card-chart"></div>
-      ${c.u ? `<p><a href="${esc(c.u)}" target="_blank" rel="noopener">Auf Cardmarket ansehen</a></p>` : ""}</div>`;
+      ${c.u ? `<p><a href="${esc(cmLink(c.u))}" target="_blank" rel="noopener noreferrer">Auf Cardmarket ansehen</a></p>` : ""}</div>`;
   $("#dlg").showModal();
   lineChart($("#card-chart"), D.dates, c.h, {height: 170});
 }
