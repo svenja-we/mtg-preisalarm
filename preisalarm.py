@@ -287,7 +287,8 @@ def main_board(deck: dict) -> list[dict]:
         card = e.get("card") or {}
         if e.get("deletedAt") or not card.get("uid") or (cats and cats[0].lower() in excluded):
             continue
-        out.append({"scryfall_id": card["uid"], "name": (card.get("oracleCard") or {}).get("name", "?"),
+        out.append({"scryfall_id": card["uid"], "finish": finish_of(e),
+                    "name": (card.get("oracleCard") or {}).get("name", "?"),
                     "quantity": int(e.get("quantity") or 1)})
     return out
 
@@ -587,6 +588,53 @@ def find_alerts(cards: list[dict], history: dict, state: dict, today: str, cfg: 
     return alerts
 
 
+def find_wish_alerts(wishlist: dict, offers: dict, history: dict, state: dict, today: str, cfg: dict) -> list[dict]:
+    """Fehlende Wunschkarten, die deutlich günstiger geworden sind (Vergleich: Median der Vortage)."""
+    a = cfg["wish_alarm"]
+    pct, eur, days = a["min_decrease_percent"], a["min_decrease_eur"], cfg["alarm"]["baseline_days"]
+    today_d = dt.date.fromisoformat(today)
+
+    def fell(before, now):
+        return before - now >= eur and (before - now) / before * 100 >= pct
+
+    wanted: dict[str, dict] = {}
+    for slug, decks in wishlist.items():
+        for d in decks:
+            for c in d["missing"]:
+                w = wanted.setdefault(c["oracle_id"], {"name": c["name"], "decks": [], "owners": []})
+                w["decks"].append(d["name"])
+                if slug not in w["owners"]:
+                    w["owners"].append(slug)
+    alerts = []
+    for oid, w in wanted.items():
+        key, best = f"w:{oid}", offers.get(oid)
+        base = baseline(history, key, today, days)
+        if not best or not base or not fell(base, best["price"]):
+            continue
+        prev = state.get(key)
+        if prev and (today_d - dt.date.fromisoformat(prev["date"])).days < cfg["alarm"]["cooldown_days"] \
+                and not fell(prev["price"], best["price"]):
+            continue
+        alerts.append({**w, "key": key, "set": best["s"], "url": best.get("u"), "price": best["price"],
+                       "baseline": base, "change_pct": (best["price"] - base) / base * 100})
+    alerts.sort(key=lambda x: x["price"] - x["baseline"])
+    return alerts
+
+
+def build_wish_message(alerts: list[dict], max_cards: int, names: dict | None = None) -> tuple[str, str]:
+    n = len(alerts)
+    title = (f"💸 {alerts[0]['name']} {alerts[0]['change_pct']:.0f} %" if n == 1
+             else f"💸 {n} Wunschkarten günstiger")
+    lines = []
+    for c in alerts[:max_cards]:
+        who = f" ({', '.join(names.get(o, '?') for o in c['owners'])})" if names else ""
+        lines.append(f"{c['name']} ({c['set']}): {fmt_eur(c['baseline'])} → {fmt_eur(c['price'])} "
+                     f"({c['change_pct']:.0f} %) – für {', '.join(c['decks'])}{who}")
+    if n > max_cards:
+        lines.append(f"… und {n - max_cards} weitere")
+    return title, "\n".join(lines)
+
+
 def fmt_eur(v: float) -> str:
     return f"{v:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -750,6 +798,8 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
     alerts = find_alerts(cards, history, state, today, cfg)
     offers = {o: cheapest_print((prints.get(o) or {}).get("prints", []), guide) for o in missing_ids}
     wish_prices = {f"w:{o}": best["price"] for o, best in offers.items() if best}
+    wish_alerts = (find_wish_alerts(wishlist, offers, history, state, today, cfg)
+                   if cfg.get("wish_alarm") else [])
     history = update_history(history, today, {**prices_today, **wish_prices}, cfg["history"]["keep_days"])
     save_json("history.json", history)
 
@@ -783,13 +833,29 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
                    f"Sammlungswert: {fmt_eur(total)}{per} ({len(cards)} Karten bewertet)", tags=["card_index"],
                    priority=2, http=http)
 
+    if wish_alerts:
+        title, msg = build_wish_message(wish_alerts, cfg["alarm"]["max_cards_in_message"], names if multi else None)
+        log(f"  {len(wish_alerts)} Wunschkarte(n) günstiger:\n" + msg)
+        notify(cfg, title, msg, tags=["money_with_wings"], priority=4,
+               click=wish_alerts[0].get("url") if len(wish_alerts) == 1 else None, http=http)
+        for a_ in wish_alerts:
+            state[a_["key"]] = {"date": today, "price": a_["price"]}
+        save_json("alert_state.json", state, pretty=True)
+        wish_log = [x for x in load_json("wish_alerts_log.json", []) if x["date"] != today]
+        wish_log += [{"date": today, "name": a_["name"], "set": a_["set"], "from": round(a_["baseline"], 2),
+                      "to": a_["price"], "owners": a_["owners"], "decks": a_["decks"]} for a_ in wish_alerts]
+        save_json("wish_alerts_log.json", wish_log[-500:], pretty=True)
+
     if warnings and cfg["ntfy"].get("notify_on_error"):
         notify(cfg, "⚠️ MTG Preisalarm: Hinweis", "\n".join(warnings), tags=["warning"], http=http)
 
     build_site_data(cards, mapping, history, today, created, unmapped + unpriced, owners, meta,
                     wishlist_data(wishlist, offers, history) if cfg.get("decks") else None,
                     trade_data(trade_list(wishlist, decks, collections, mapping), offers)
-                    if cfg.get("decks") and multi else None)
+                    if cfg.get("decks") and multi else None,
+                    owned_data(decks, mapping, guide) if cfg.get("decks") else None,
+                    sell_data(cards, decks, mapping, cfg["sell"]["min_price_eur"])
+                    if cfg.get("decks") and cfg.get("sell") else None)
     return 0
 
 
@@ -822,9 +888,67 @@ def trade_data(trades: list[dict], offers: dict) -> list[dict]:
     return sorted(rows, key=lambda r: (-(r["p"] or 0) * r["q"], r["n"]))
 
 
+def owned_data(decks: dict, mapping: dict, guide: dict) -> dict:
+    """{Sammlung: [Besitze-Deck mit allen Karten und dem Preis genau des eingetragenen Drucks]}."""
+    out = {}
+    for slug, owner_decks in decks.items():
+        out[slug] = []
+        for d in owner_decks:
+            if d["kind"] != "owned":
+                continue
+            rows: dict[tuple, dict] = {}
+            for c in d["cards"]:
+                m = mapping.get(c["scryfall_id"]) or {}
+                finish = c.get("finish", "nonfoil")
+                prices = guide.get(m.get("cm")) or {}
+                price = prices.get(finish)
+                if price is None:  # z. B. Druck, den es nur als Foil gibt
+                    price = prices.get("foil" if finish == "nonfoil" else "nonfoil")
+                row = rows.setdefault((c["scryfall_id"], finish), {
+                    "n": c["name"], "q": 0, "p": price, "s": m.get("set"), "f": 1 if finish == "foil" else 0,
+                    "img": m.get("img"), "u": m.get("url")})
+                row["q"] += c["quantity"]
+            out[slug].append({"id": d["id"], "name": d["name"], "img": d.get("img"),
+                              "cards": sorted(rows.values(), key=lambda r: (-(r["p"] or 0) * r["q"], r["n"]))})
+    return out
+
+
+def sell_data(cards: list[dict], decks: dict, mapping: dict, min_price: float) -> list[dict]:
+    """[{k, o, q}]: wertvolle Karten, die in keinem Besitze-Deck stecken und kein Wunsch-Deck braucht."""
+    out = []
+    for slug in {c["owner"] for c in cards}:
+        owned = [c for d in decks.get(slug, []) if d["kind"] == "owned" for c in d["cards"]]
+        wished = [c for d in decks.get(slug, []) if d["kind"] == "wish" for c in d["cards"]]
+        mine = sorted((c for c in cards if c["owner"] == slug), key=lambda c: c["price"])
+        free = [c["quantity"] for c in mine]
+
+        def reserve(oid, amount, exact=None):
+            for i, c in enumerate(mine):   # günstigste Drucke zuerst
+                if amount and (mapping.get(c["scryfall_id"]) or {}).get("oracle_id") == oid \
+                        and (exact is None or (c["scryfall_id"], c["finish"]) == exact):
+                    used = min(free[i], amount)
+                    free[i] -= used
+                    amount -= used
+            return amount
+
+        open_need: dict[str, int] = {}
+        for c in owned:   # zuerst genau der Druck aus dem Deck
+            oid = (mapping.get(c["scryfall_id"]) or {}).get("oracle_id")
+            if oid:
+                rest = reserve(oid, c["quantity"], (c["scryfall_id"], c.get("finish", "nonfoil")))
+                open_need[oid] = open_need.get(oid, 0) + rest
+        for oid, n in count_by_oracle(wished, mapping).items():
+            open_need[oid] = open_need.get(oid, 0) + n
+        for oid, n in open_need.items():
+            reserve(oid, n)
+        out += [{"k": c["key"], "o": slug, "q": q} for c, q in zip(mine, free) if q and c["price"] >= min_price]
+    return sorted(out, key=lambda r: (r["o"], r["k"]))
+
+
 def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
                     guide_created: str | None, missing: int, owners: list[dict], meta: dict,
-                    wishlist: dict | None = None, trades: list | None = None) -> None:
+                    wishlist: dict | None = None, trades: list | None = None,
+                    owned: dict | None = None, sell: list | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -869,6 +993,9 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
         "cards": sorted(by_key.values(), key=lambda x: -x["p"] * x["q"]),
         "wishlist": wishlist,
         "trades": trades,
+        "owned": owned,
+        "sell": sell,
+        "wish_alerts": load_json("wish_alerts_log.json", [])[-50:],
     }
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),

@@ -165,6 +165,9 @@ class Test(unittest.TestCase):
         self.assertEqual((rows["Mana Crypt"]["q"], rows["Mana Crypt"]["p"]), (1, 75.0))
         self.assertEqual(rows["Mana Crypt"]["h"], [70.0, 75.0])
         self.assertEqual((rows["Elvish Mystic"]["q"], rows["Elvish Mystic"]["p"]), (2, 0.2))
+        [mine] = json.loads((pa.DOCS / "data.json").read_text())["owned"]["ich"]
+        self.assertEqual((mine["name"], [(c["n"], c["q"]) for c in mine["cards"]]),
+                         ("Mein Deck", [("Arcane Signet", 1)]))     # ohne Maybeboard
         have = {c["n"]: (c["q"], c["src"]) for c in deck["have"]}
         self.assertEqual(have, {"Sol Ring": (1, "Sammlung"), "Arcane Signet": (1, "Mein Deck"),
                                 "Elvish Mystic": (4, "Sammlung"), "Island": (30, "Standardland")})
@@ -172,6 +175,31 @@ class Test(unittest.TestCase):
         self.assertEqual(self.day("2026-12-03", {**guide, 2002: (500.0, None), 2001: (500.0, None)}), [])
         site = json.loads((pa.DOCS / "data.json").read_text())
         self.assertNotIn("Mana Crypt", [c["n"] for c in site["cards"]])
+
+    def test_wish_alarm_when_missing_card_gets_cheaper(self):
+        self.with_decks()
+        self.cfg = {**self.cfg, "wish_alarm": {"min_decrease_percent": 20, "min_decrease_eur": 1.0}}
+        guide = {1003: (0.2, 1.0), 2001: (90.0, None), 2002: (10.0, None)}
+        for d in range(1, 4):
+            self.assertEqual(self.day(f"2026-12-0{d}", guide), [])
+        cheap = {**guide, 2002: (7.0, None)}
+        [msg] = self.day("2026-12-04", cheap)
+        self.assertIn("Mana Crypt", msg["title"])
+        self.assertIn("10,00 € → 7,00 € (-30 %) – für Traumdeck", msg["message"])
+        self.assertEqual(self.day("2026-12-05", cheap), [])          # nicht noch einmal
+        log = json.loads((pa.DATA / "wish_alerts_log.json").read_text())
+        self.assertEqual([x["name"] for x in log], ["Mana Crypt"])
+
+    def test_sell_candidates_keep_deck_cards(self):
+        mapping = {s: {"oracle_id": o} for s, o in (("a", "x"), ("a2", "x"), ("b", "y"), ("c", "z"))}
+        card = lambda s, price, q: {"scryfall_id": s, "finish": "nonfoil", "owner": "ich", "key": s,
+                                    "price": price, "quantity": q}
+        cards = [card("a", 30.0, 1), card("a2", 15.0, 1), card("b", 40.0, 3), card("c", 2.0, 1)]
+        decks = {"ich": [{"kind": "owned", "cards": [{"scryfall_id": "a", "finish": "nonfoil", "quantity": 1}]},
+                         {"kind": "wish", "cards": [{"scryfall_id": "b", "quantity": 1}]}]}
+        # "a" steckt im Deck, "a2" (anderer Druck) ist frei, eine "b" ist reserviert, "c" ist zu billig
+        self.assertEqual(pa.sell_data(cards, decks, mapping, 10.0),
+                         [{"k": "a2", "o": "ich", "q": 1}, {"k": "b", "o": "ich", "q": 2}])
 
     def test_trades_between_collections(self):
         self.with_decks()

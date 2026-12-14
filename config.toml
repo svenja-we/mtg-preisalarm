@@ -34,6 +34,16 @@ cooldown_days = 7
 # Höchstens so viele Karten werden in einer Nachricht einzeln aufgeführt
 max_cards_in_message = 10
 
+# Preisalarm für fehlende Karten aus Wunsch-Decks: meldet, wenn eine deutlich GÜNSTIGER wird.
+# Verglichen wird wie oben mit den letzten Tagen (baseline_days, cooldown_days).
+[wish_alarm]
+min_decrease_percent = 20
+min_decrease_eur = 1.0
+
+# Reiter „Verkaufen“: Karten ab diesem Wert, die in keinem Deck gebraucht werden
+[sell]
+min_price_eur = 10.0
+
 [ntfy]
 server = "https://ntfy.sh"
 # Der Topic-Name kommt NICHT hierher, sondern als GitHub-Secret NTFY_TOPIC.

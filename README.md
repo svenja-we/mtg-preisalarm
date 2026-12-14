@@ -68,13 +68,25 @@ die du dir holen möchtest, und verschiebe die Decks hinein (direkt in den Ordne
 Ordner und Decks müssen öffentlich sein, private und ungelistete werden nicht gefunden. Die Ordnernamen
 kannst du in `config.toml` unter `[decks]` ändern.
 
-Die Übersichtsseite zeigt dann je Wunsch-Deck die fehlenden Karten, ihre Kosten und den Verlauf:
+Deine vorhandenen Decks stehen im Reiter **Meine Decks**, mit Wert und allen Karten.
+Die Übersichtsseite zeigt außerdem je Wunsch-Deck die fehlenden Karten, ihre Kosten und den Verlauf:
 
 - Gezählt wird nur das Main Board (mit Commander), ohne Maybeboard und Sideboard. Standardländer zählen nicht.
 - Vorhanden ist eine Karte, wenn sie in der Sammlung oder in einem Besitze-Deck steckt, egal in welchem Druck.
 - Preis ist der günstigste Cardmarket-Trend über alle Drucke (Foil oder Nonfoil).
 - Jedes Wunsch-Deck wird für sich gerechnet. Brauchen zwei dieselbe Karte, zählt sie zweimal.
 - Die Decks werden bei jedem Lauf neu gelesen, die Sammlung weiterhin nur auf Wunsch.
+
+## Preisalarm für Wunschkarten
+
+Wird eine fehlende Karte aus einem Wunsch-Deck deutlich günstiger (Standard: mindestens 20 % **und** 1 €
+unter dem Median der letzten 7 Tage), kommt eine eigene ntfy-Nachricht 💸. Die Werte stehen in
+`config.toml` unter `[wish_alarm]`. Die ersten Alarme sind erst möglich, wenn ein Preisverlauf da ist.
+
+## Verkaufskandidaten
+
+Der Reiter **Verkaufen** zeigt Karten ab 10 € (`[sell]` in `config.toml`), die in keinem Besitze-Deck
+stecken und von keinem Wunsch-Deck gebraucht werden. Ohne `Besitze`-Ordner zählt die ganze Sammlung als frei.
 
 ## Tauschbörse
 

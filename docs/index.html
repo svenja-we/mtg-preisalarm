@@ -217,6 +217,13 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
   .filters input[type=search] { max-width: none; }
   .result-count { margin-left: 0; width: 100%; }
 }
+nav.pages { position: sticky; top: 0; z-index: 30; background: var(--bg); border-bottom: 1px solid var(--line); margin-top: 14px; }
+nav.pages .wrap { display: flex; gap: 4px; overflow-x: auto; }
+nav.pages a { padding: 11px 14px; white-space: nowrap; font-weight: 700; color: var(--muted); text-decoration: none; border-bottom: 3px solid transparent; }
+nav.pages a[aria-current="page"] { color: var(--ink); border-bottom-color: var(--accent); }
+nav.pages a[hidden] { display: none; }
+.off-page { display: none !important; }
+main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
 </style>
 </head>
 <body>
@@ -227,9 +234,17 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
   </div>
   <div class="wrap"><div class="seg owner-seg" role="group" aria-label="Sammlung" id="owner-seg" hidden></div></div>
 </header>
+<nav class="pages" aria-label="Bereiche"><div class="wrap">
+  <a href="#uebersicht">Übersicht</a>
+  <a href="#karten">Sammlung</a>
+  <a href="#meinedecks" hidden>Meine Decks</a>
+  <a href="#wunschdecks" hidden>Wunsch-Decks</a>
+  <a href="#tauschboerse" hidden>Tauschbörse</a>
+  <a href="#verkaufen" hidden>Verkaufen</a>
+</div></nav>
 
 <main>
-  <div class="wrap">
+  <div class="wrap" data-page="uebersicht">
     <div class="hero">
       <div>
         <p class="total-label">Wert laut Cardmarket-Trend</p>
@@ -245,7 +260,7 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
     </div>
   </div>
 
-  <section class="block" id="bewegungen">
+  <section class="block" id="bewegungen" data-page="uebersicht">
     <div class="wrap">
       <div class="block-head">
         <div><h2>Größte Bewegungen</h2><p>Sortiert nach Wertänderung in Euro, Menge eingerechnet.</p></div>
@@ -262,7 +277,19 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
     </div>
   </section>
 
-  <section class="block" id="wunsch" hidden>
+  <section class="block" id="besitz" data-page="meinedecks" hidden>
+    <div class="wrap">
+      <div class="block-head"><div><h2>Meine Decks</h2><p>Die Decks aus dem Ordner „Besitze“, bewertet mit dem Preis der eingetragenen Drucke.</p></div></div>
+      <div id="own-body">
+        <div class="wish-decks" id="own-decks"></div>
+        <div class="wish-head"><h3 id="own-title"></h3></div>
+        <div class="grid" id="own-cards"></div>
+      </div>
+      <p class="empty" id="own-empty" hidden>Noch kein Deck im Ordner „Besitze“.</p>
+    </div>
+  </section>
+
+  <section class="block" id="wunsch" data-page="wunschdecks" hidden>
     <div class="wrap">
       <div class="block-head"><div><h2>Wunsch-Decks</h2><p>Was dir noch fehlt, jeweils in der günstigsten Version. Jedes Deck zählt für sich.</p></div></div>
       <div id="wish-body">
@@ -274,19 +301,39 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
         <div class="wish-head"><h3 id="wish-title"></h3>
           <div class="seg" role="group" aria-label="Karten filtern" id="wish-filter"></div></div>
         <div class="grid" id="wish-cards"></div>
+        <h3 style="margin-top:34px">Günstiger geworden</h3>
+        <div id="wish-alerts" style="overflow-x:auto"></div>
       </div>
       <p class="empty" id="wish-empty" hidden>Noch kein Deck im Ordner „Wunsch“. Lege in Archidekt öffentliche Ordner „Wunsch“ und „Besitze“ an und verschiebe deine Decks hinein, dann erscheint es nach dem nächsten Lauf hier.</p>
     </div>
   </section>
 
-  <section class="block" id="tausch" hidden>
+  <section class="block" id="tausch" data-page="tauschboerse" hidden>
     <div class="wrap">
       <div class="block-head"><div><h2>Tauschbörse</h2><p>Karten aus Wunsch-Decks, die jemand anderes übrig hat (in der Sammlung, aber in keinem Besitze-Deck). Der Preis ist der günstigste Kaufpreis, den du dir sparst.</p></div></div>
+      <div class="filters"><select id="t-deck" aria-label="Deck"></select></div>
       <div id="trade-body"></div>
     </div>
   </section>
 
-  <section class="block" id="sammlung">
+  <section class="block" id="verkauf" data-page="verkaufen" hidden>
+    <div class="wrap">
+      <div class="block-head"><div><h2>Verkaufskandidaten</h2><p>Wertvolle Karten, die in keinem Besitze-Deck stecken und von keinem Wunsch-Deck gebraucht werden. Klick zeigt den Preisverlauf.</p></div></div>
+      <div class="filters">
+        <select id="v-sort" aria-label="Sortierung">
+          <option value="total">Gesamtwert</option>
+          <option value="chg7">Gestiegen in 7 Tagen</option>
+          <option value="chg30">Gestiegen in 30 Tagen</option>
+        </select>
+        <select id="v-min" aria-label="Mindestwert"><option value="0">Alle Kandidaten</option><option value="20">ab 20 €</option><option value="50">ab 50 €</option></select>
+        <span class="result-count" id="v-count"></span>
+      </div>
+      <div class="grid" id="sell-grid"></div>
+      <button class="more" id="sell-more" hidden>Mehr anzeigen</button>
+    </div>
+  </section>
+
+  <section class="block" id="sammlung" data-page="karten">
     <div class="wrap">
       <div class="block-head"><div><h2>Sammlung</h2><p>Klick auf eine Karte zeigt den Preisverlauf.</p></div></div>
       <div class="filters">
@@ -309,7 +356,7 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
     </div>
   </section>
 
-  <section class="block" id="aufschluesselung">
+  <section class="block" id="aufschluesselung" data-page="karten">
     <div class="wrap">
       <div class="block-head"><div><h2>Wo der Wert steckt</h2></div></div>
       <div class="breakdown">
@@ -321,7 +368,7 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
     </div>
   </section>
 
-  <section class="block" id="alarme">
+  <section class="block" id="alarme" data-page="uebersicht">
     <div class="wrap">
       <div class="block-head"><div><h2>Bisherige Preisalarme</h2></div></div>
       <div id="alerts" style="overflow-x:auto"></div>
@@ -569,11 +616,53 @@ $("#wunsch").addEventListener("click", e => {
   if (deck || filter) renderWishDeck();
 });
 
+/* ---------- Meine Decks ---------- */
+let ownSel = null;
+function renderOwned() {
+  $("#besitz").hidden = !D.owned;
+  if (!D.owned) return;
+  const decks = D.owners.filter(o => !OWNER || o.id === OWNER)
+    .flatMap(o => (D.owned[o.id] || []).map(d => ({...d, owner: o.id})));
+  $("#own-body").hidden = !decks.length;
+  $("#own-empty").hidden = !!decks.length;
+  if (!decks.length) return;
+  if (!decks.some(d => deckKey(d) === ownSel)) ownSel = deckKey(decks[0]);
+  const d = decks.find(x => deckKey(x) === ownSel);
+  $("#own-decks").innerHTML = decks.map(x => `<button class="wish-deck" data-own="${esc(deckKey(x))}" aria-pressed="${deckKey(x) === ownSel}">
+      ${x.img ? `<img class="cover" src="${esc(x.img)}" alt="" loading="lazy">` : `<span class="cover"></span>`}
+      <span class="body">${multi() && !OWNER ? `<span><span class="own">${esc(ownerName(x.owner))}</span></span>` : ""}<b>${esc(x.name)}</b>
+        <span class="muted">${count(x.cards)} Karten · ${eur(cost(x.cards))}</span></span></button>`).join("");
+  $("#own-title").innerHTML = `${esc(d.name)} <a class="muted" href="https://archidekt.com/decks/${d.id}" target="_blank" rel="noopener">auf Archidekt</a>`;
+  $("#own-cards").innerHTML = d.cards.map(c => {
+    const body = `<div class="img">${cardImg(c, "normal")}${c.q > 1 ? `<span class="qty">${c.q}×</span>` : ""}</div>
+      <div class="meta"><b>${eur(c.p)}</b><span class="muted">${esc(c.s || "")}${c.f ? " Foil" : ""}</span></div><div class="nm">${esc(c.n)}</div>`;
+    return c.u ? `<a class="tile" href="${esc(cmLink(c.u))}" target="_blank" rel="noopener noreferrer">${body}</a>` : `<div class="tile">${body}</div>`;
+  }).join("");
+}
+$("#besitz").addEventListener("click", e => {
+  const deck = e.target.closest("[data-own]");
+  if (deck) { ownSel = deck.dataset.own; renderOwned(); }
+});
+
 /* ---------- Tauschbörse ---------- */
+let tradeDeck = "";
 function renderTrades() {
   $("#tausch").hidden = !D.trades;
   if (!D.trades) return;
-  const rows = D.trades.filter(t => !OWNER || t.from === OWNER || t.to === OWNER);
+  let rows = D.trades.filter(t => !OWNER || t.from === OWNER || t.to === OWNER);
+  /* Deckfilter: nur Wunsch-Decks, für die es gerade Treffer gibt */
+  const decks = Object.entries(D.wishlist || {}).flatMap(([owner, ds]) => ds.map(d => ({...d, owner, key: `${owner}:${d.id}`})))
+    .filter(d => rows.some(t => t.to === d.owner && d.cards.some(c => c.n === t.n)));
+  const deck = decks.find(d => d.key === tradeDeck);
+  tradeDeck = deck ? deck.key : "";
+  fillSelect($("#t-deck"), "Alle Decks", decks.map(d => [d.key, multi() && !OWNER ? `${d.name} (${ownerName(d.owner)})` : d.name]));
+  $("#t-deck").value = tradeDeck;
+  $("#t-deck").hidden = !decks.length;
+  if (deck) {
+    /* Menge auf den Bedarf dieses Decks begrenzen */
+    const need = new Map(deck.cards.map(c => [c.n, c.q]));
+    rows = rows.filter(t => t.to === deck.owner && need.has(t.n)).map(t => ({...t, q: Math.min(t.q, need.get(t.n)), decks: [deck.name]}));
+  }
   const groups = new Map();
   rows.forEach(t => { const k = `${t.from}>${t.to}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); });
   $("#trade-body").innerHTML = [...groups.values()].map(g => `<div class="wish-head"><h3>${esc(ownerName(g[0].from))} hat für ${esc(ownerName(g[0].to))}</h3>
@@ -582,6 +671,41 @@ function renderTrades() {
       <div class="meta"><b>${eur(t.p)}</b><span class="muted">${esc(t.sets.join(", "))}</span></div><div class="nm">${esc(t.n)}</div>
       <div class="nm" title="${esc(t.decks.join(", "))}">für ${esc(t.decks.join(", "))}</div></div>`).join("")}</div>`).join("")
     || `<p class="empty">Gerade gibt es nichts zu tauschen. Treffer erscheinen, sobald in einem Wunsch-Deck eine Karte fehlt, die jemand anderes übrig hat.</p>`;
+}
+
+$("#t-deck").addEventListener("input", e => { tradeDeck = e.target.value; renderTrades(); });
+
+/* ---------- Verkaufskandidaten ---------- */
+let sellShown = 48;
+function renderSell() {
+  $("#verkauf").hidden = !D.sell;
+  if (!D.sell) return;
+  const byKey = new Map(D.cards.map(c => [c.k, c]));
+  const min = +$("#v-min").value || 0, so = $("#v-sort").value;
+  const list = D.sell.filter(r => (!OWNER || r.o === OWNER) && byKey.has(r.k))
+    .map(r => ({...byKey.get(r.k), q: r.q, owner: r.o})).filter(c => c.p >= min);
+  const gain = (c, n) => { const ch = change(c, n); return ch ? ch.abs * c.q : -Infinity; };
+  list.sort(so === "total" ? (a, b) => b.p * b.q - a.p * a.q : (a, b) => gain(b, +so.slice(3)) - gain(a, +so.slice(3)) || b.p - a.p);
+  $("#v-count").textContent = `${count(list)} Karten, zusammen ${eur(cost(list))}`;
+  const n = so === "chg30" ? 30 : 7;
+  $("#sell-grid").innerHTML = list.slice(0, sellShown).map(c => {
+    const ch = change(c, n);
+    const chip = ch && Math.abs(ch.pct) >= 0.5 ? `<span class="${sign(ch.abs)}">${arrow(ch.abs)} ${pct(ch.pct)}</span>` : `<span class="muted">${n} T ±0</span>`;
+    return `<button class="tile${c.f ? " foil" : ""}" data-k="${esc(c.k)}"><div class="img">${cardImg(c, "normal")}${c.q > 1 ? `<span class="qty">${c.q}×</span>` : ""}</div>
+      <div class="meta"><b>${eur(c.p)}</b>${chip}</div><div class="nm">${esc(c.n)}</div>
+      ${multi() && !OWNER ? `<div class="owns"><span class="own">${esc(ownerName(c.owner))}</span></div>` : ""}</button>`;
+  }).join("") || `<p class="empty">Keine passenden Karten.</p>`;
+  $("#sell-more").hidden = list.length <= sellShown;
+}
+["#v-sort", "#v-min"].forEach(id => $(id).addEventListener("input", () => { sellShown = 48; renderSell(); }));
+$("#sell-more").addEventListener("click", () => { sellShown += 48; renderSell(); });
+
+function renderWishAlerts() {
+  const a = (D.wish_alerts || []).filter(x => !OWNER || x.owners.includes(OWNER)).reverse();
+  $("#wish-alerts").innerHTML = a.length ? `<table><thead><tr><th>Datum</th><th>Karte</th><th class="num">vorher</th><th class="num">nachher</th><th class="num">Änderung</th></tr></thead><tbody>${
+    a.map(x => `<tr><td>${dDE(x.date)}</td><td>${esc(x.name)} <span class="muted">${esc(x.set || "")}</span><br><span class="muted">${esc(x.decks.join(", "))}</span></td>
+      <td class="num">${eur(x.from)}</td><td class="num">${eur(x.to)}</td><td class="num up">▼ ${pct((x.to - x.from) / x.from * 100)}</td></tr>`).join("")}</tbody></table>`
+    : `<p class="empty">Noch keine Wunschkarte deutlich günstiger geworden. Sobald das passiert, steht sie hier und kommt per ntfy aufs Handy.</p>`;
 }
 
 /* ---------- Galerie ---------- */
@@ -696,7 +820,31 @@ $("#period").addEventListener("click", e => {
   $("#period").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
   renderMovers();
 });
-let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { const v = currentValues(); lineChart($("#value-chart"), v.map(x => x[0]), v.map(x => x[1])); if (!$("#wunsch").hidden && !$("#wish-body").hidden) drawWishChart(wishCards); }, 150); });
+/* ---------- Navigation ---------- */
+const PAGES = ["uebersicht", "karten", "meinedecks", "wunschdecks", "tauschboerse", "verkaufen"];
+function currentPage() {
+  const h = location.hash.slice(1);
+  if (!PAGES.includes(h) || (h === "meinedecks" && !D.owned) || (h === "wunschdecks" && !D.wishlist) || (h === "tauschboerse" && !D.trades) || (h === "verkaufen" && !D.sell)) return PAGES[0];
+  return h;
+}
+function showPage() {
+  const page = currentPage();
+  document.querySelectorAll("[data-page]").forEach(el => el.classList.toggle("off-page", el.dataset.page !== page));
+  document.querySelectorAll("nav.pages a").forEach(a => {
+    const id = a.getAttribute("href").slice(1);
+    a.hidden = (id === "meinedecks" && !D.owned) || (id === "wunschdecks" && !D.wishlist) || (id === "tauschboerse" && !D.trades) || (id === "verkaufen" && !D.sell);
+    id === page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  });
+  drawCharts();   /* Diagramme brauchen die sichtbare Breite */
+}
+function drawCharts() {
+  const page = currentPage();
+  if (page === "uebersicht") { const v = currentValues(); lineChart($("#value-chart"), v.map(x => x[0]), v.map(x => x[1])); }
+  if (page === "wunschdecks" && !$("#wish-body").hidden) drawWishChart(wishCards);
+}
+addEventListener("hashchange", () => { if (D) { showPage(); scrollTo(0, 0); } });
+
+let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(drawCharts, 150); });
 
 function renderStand() {
   const loaded = o => o.loaded ? dDE(o.loaded) : "–";
@@ -713,9 +861,10 @@ function renderOwnerSeg() {
 }
 function renderAll(first) {
   CARDS = viewCards();
-  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderWishlist(); renderTrades();
+  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderOwned(); renderWishlist(); renderWishAlerts(); renderTrades(); renderSell();
   first ? setupFilters() : fillFilters();
   renderGrid(); renderBreakdown(); renderAlerts();
+  showPage();
 }
 $("#owner-seg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
