@@ -201,6 +201,14 @@ class Test(unittest.TestCase):
         self.assertEqual(pa.sell_data(cards, decks, mapping, 10.0),
                          [{"k": "a2", "o": "ich", "q": 1}, {"k": "b", "o": "ich", "q": 2}])
 
+    def test_deck_bound_counts_only_owned_decks(self):
+        mapping = {"a": {"oracle_id": "x"}, "b": {"oracle_id": "y"}}
+        cards = [{"scryfall_id": s, "finish": "nonfoil", "owner": "ich", "key": s, "price": 1.0, "quantity": 3}
+                 for s in ("a", "b")]
+        decks = {"ich": [{"kind": "owned", "cards": [{"scryfall_id": "a", "finish": "nonfoil", "quantity": 2}]},
+                         {"kind": "wish", "cards": [{"scryfall_id": "b", "quantity": 1}]}]}
+        self.assertEqual(pa.deck_bound(cards, decks, mapping), {"a": {"ich": 2}})
+
     def test_trades_between_collections(self):
         self.with_decks()
         self.cfg = {**self.cfg, "collections": [{"name": "Ich", "id": 1}, {"name": "Mika", "id": MIKA_ID}]}

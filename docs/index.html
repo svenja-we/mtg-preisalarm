@@ -177,6 +177,10 @@ svg.line .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 a.tile { text-decoration: none; color: inherit; }
 div.tile { cursor: default; }
 .tile .src { font-size: .82rem; color: var(--up); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.filters input[type=number] { width: 6.5em; font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.filters .reset { border: 0; background: none; color: var(--accent); cursor: pointer; font-weight: 700; padding: 6px 4px; }
+.filters .sort { display: inline-flex; gap: 4px; }
+.filters #f-dir { font: inherit; min-width: 2.6em; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
 details.table-view { margin-top: 8px; font-size: .9rem; }
 details.table-view summary { cursor: pointer; color: var(--muted); }
 details.table-view table { box-shadow: none; margin-top: 6px; }
@@ -342,13 +346,22 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
         <select id="f-type" aria-label="Kartentyp"></select>
         <select id="f-rarity" aria-label="Seltenheit"></select>
         <select id="f-set" aria-label="Edition"></select>
-        <select id="f-sort" aria-label="Sortierung">
-          <option value="total">Gesamtwert</option>
-          <option value="price">Einzelpreis</option>
-          <option value="chg7">Änderung 7 Tage</option>
-          <option value="name">Name</option>
-        </select>
+        <span class="sort">
+          <select id="f-sort" aria-label="Sortieren nach">
+            <option value="price">Preis</option>
+            <option value="chg7">Änderung 7 Tage</option>
+            <option value="chg30">Änderung 30 Tage</option>
+            <option value="qty">Anzahl</option>
+            <option value="name">Name</option>
+          </select>
+          <button type="button" id="f-dir"></button>
+        </span>
+        <input type="number" id="f-min" min="0" step="0.5" placeholder="ab €" aria-label="Preis ab">
+        <input type="number" id="f-max" min="0" step="0.5" placeholder="bis €" aria-label="Preis bis">
         <label class="chk"><input type="checkbox" id="f-foil"> nur Foil</label>
+        <label class="chk"><input type="checkbox" id="f-dup"> nur Doppelte</label>
+        <label class="chk" id="f-nodeck-label"><input type="checkbox" id="f-nodeck"> Deck-Karten ausblenden</label>
+        <button class="reset" id="f-reset">Zurücksetzen</button>
         <span class="result-count" id="count"></span>
       </div>
       <div class="grid" id="grid"></div>
@@ -726,24 +739,51 @@ function fillFilters() {
   for (const [id, v] of [["#f-color", prev.c], ["#f-type", prev.t], ["#f-rarity", prev.r], ["#f-set", prev.s]])
     if ([...$(id).options].some(o => o.value === v)) $(id).value = v;
 }
+let sortAsc = false;
 function setupFilters() {
   fillFilters();
-  ["#f-q", "#f-color", "#f-type", "#f-rarity", "#f-set", "#f-sort", "#f-foil"].forEach(id =>
-    $(id).addEventListener("input", () => { shown = 48; renderGrid(); }));
+  const ids = ["#f-q", "#f-color", "#f-type", "#f-rarity", "#f-set", "#f-sort", "#f-min", "#f-max", "#f-foil", "#f-dup", "#f-nodeck"];
+  ids.forEach(id => $(id).addEventListener("input", () => { shown = 48; renderGrid(); }));
+  /* Name beginnt bei A, alles andere beim höchsten Wert; der Pfeil dreht die Richtung */
+  const setDir = asc => {
+    sortAsc = asc;
+    const name = $("#f-sort").value === "name";
+    const text = name ? (asc ? "A → Z" : "Z → A") : (asc ? "aufsteigend" : "absteigend");
+    $("#f-dir").textContent = asc ? "↑" : "↓";
+    $("#f-dir").title = `Reihenfolge: ${text}`;
+    $("#f-dir").setAttribute("aria-label", `Reihenfolge: ${text}. Klick dreht sie um.`);
+  };
+  setDir(false);
+  $("#f-sort").addEventListener("input", () => { setDir($("#f-sort").value === "name"); renderGrid(); });
+  $("#f-dir").addEventListener("click", () => { setDir(!sortAsc); shown = 48; renderGrid(); });
+  $("#f-reset").addEventListener("click", () => {
+    ids.forEach(id => { const el = $(id); el.type === "checkbox" ? el.checked = false : el.value = id === "#f-sort" ? "price" : ""; });
+    setDir(false); shown = 48; renderGrid();
+  });
   $("#more").addEventListener("click", () => { shown += 48; renderGrid(); });
 }
 function filtered() {
   const q = $("#f-q").value.trim().toLowerCase(), col = $("#f-color").value, ty = $("#f-type").value,
         ra = $("#f-rarity").value, se = $("#f-set").value, foil = $("#f-foil").checked, so = $("#f-sort").value;
-  const list = CARDS.filter(c => (!q || c.n.toLowerCase().includes(q)) && (!col || colorGroup(c.c) === col)
+  const min = parseFloat($("#f-min").value), max = parseFloat($("#f-max").value),
+        dup = $("#f-dup").checked, noDeck = $("#f-nodeck").checked;
+  /* Exemplare in Besitze-Decks abziehen; „nur Doppelte“ zählt danach, was übrig ist */
+  const inDeck = c => !c.d ? 0 : OWNER ? c.d[OWNER] || 0 : Object.values(c.d).reduce((a, b) => a + b, 0);
+  const pool = !noDeck ? CARDS : CARDS.map(c => ({...c, q: c.q - inDeck(c)})).filter(c => c.q > 0);
+  const list = pool.filter(c => (isNaN(min) || c.p >= min) && (isNaN(max) || c.p <= max) && (!dup || c.q > 1) && (!q || c.n.toLowerCase().includes(q)) && (!col || colorGroup(c.c) === col)
     && (!ty || c.t === ty) && (!ra || c.r === ra) && (!se || c.s === se) && (!foil || c.f));
-  const ch7 = c => { const ch = change(c, 7); return ch ? ch.abs * c.q : -Infinity; };
-  const sorters = {total: (a, b) => b.p * b.q - a.p * a.q, price: (a, b) => b.p - a.p,
-    chg7: (a, b) => ch7(b) - ch7(a), name: (a, b) => a.n.localeCompare(b.n, "de")};
-  return list.sort(sorters[so]);
+  const value = {price: c => c.p, qty: c => c.q, name: c => c.n,
+    chg7: c => { const ch = change(c, 7); return ch ? ch.abs * c.q : null; },
+    chg30: c => { const ch = change(c, 30); return ch ? ch.abs * c.q : null; }}[so] || (c => c.p);
+  const dir = sortAsc ? 1 : -1;
+  /* Karten ohne Verlauf stehen in beiden Richtungen hinten */
+  return list.map(c => [c, value(c)]).sort(([a, x], [b, y]) =>
+    (x == null) - (y == null) || dir * (so === "name" ? x.localeCompare(y, "de") : x - y) || b.p - a.p
+  ).map(([c]) => c);
 }
 function renderGrid() {
   const list = filtered();
+  $("#f-nodeck-label").hidden = !D.cards.some(c => c.d);
   const sum = list.reduce((s, c) => s + c.p * c.q, 0);
   $("#count").textContent = `${list.length.toLocaleString("de-DE")} Karten, zusammen ${eur(sum)}`;
   $("#grid").innerHTML = list.slice(0, shown).map(c => {

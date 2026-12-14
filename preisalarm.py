@@ -855,7 +855,8 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
                     if cfg.get("decks") and multi else None,
                     owned_data(decks, mapping, guide) if cfg.get("decks") else None,
                     sell_data(cards, decks, mapping, cfg["sell"]["min_price_eur"])
-                    if cfg.get("decks") and cfg.get("sell") else None)
+                    if cfg.get("decks") and cfg.get("sell") else None,
+                    deck_bound(cards, decks, mapping) if cfg.get("decks") else None)
     return 0
 
 
@@ -945,10 +946,28 @@ def sell_data(cards: list[dict], decks: dict, mapping: dict, min_price: float) -
     return sorted(out, key=lambda r: (r["o"], r["k"]))
 
 
+def deck_bound(cards: list[dict], decks: dict, mapping: dict) -> dict[str, dict[str, int]]:
+    """{Kartenschlüssel: {Sammlung: Exemplare, die in einem Besitze-Deck stecken}}."""
+    owned = {slug: [d for d in ds if d["kind"] == "owned"] for slug, ds in decks.items()}
+    free: dict[tuple, int] = {}
+    for r in sell_data(cards, owned, mapping, 0):
+        free[r["k"], r["o"]] = free.get((r["k"], r["o"]), 0) + r["q"]
+    total: dict[tuple, int] = {}
+    for c in cards:
+        total[c["key"], c["owner"]] = total.get((c["key"], c["owner"]), 0) + c["quantity"]
+    out: dict[str, dict[str, int]] = {}
+    for (key, owner), n in total.items():
+        bound = n - free.get((key, owner), 0)
+        if bound > 0:
+            out.setdefault(key, {})[owner] = bound
+    return out
+
+
 def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
                     guide_created: str | None, missing: int, owners: list[dict], meta: dict,
                     wishlist: dict | None = None, trades: list | None = None,
-                    owned: dict | None = None, sell: list | None = None) -> None:
+                    owned: dict | None = None, sell: list | None = None,
+                    bound: dict | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -964,6 +983,8 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
             }
         row["q"] += c["quantity"]
         row["o"][c["owner"]] = row["o"].get(c["owner"], 0) + c["quantity"]
+        if bound and c["key"] in bound:
+            row["d"] = bound[c["key"]]
     value_rows = []
     p = DATA / "wert_verlauf.csv"
     if p.exists():
