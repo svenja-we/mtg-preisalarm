@@ -279,6 +279,13 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
     </div>
   </section>
 
+  <section class="block" id="tausch" hidden>
+    <div class="wrap">
+      <div class="block-head"><div><h2>Tauschbörse</h2><p>Karten aus Wunsch-Decks, die jemand anderes übrig hat (in der Sammlung, aber in keinem Besitze-Deck). Der Preis ist der günstigste Kaufpreis, den du dir sparst.</p></div></div>
+      <div id="trade-body"></div>
+    </div>
+  </section>
+
   <section class="block" id="sammlung">
     <div class="wrap">
       <div class="block-head"><div><h2>Sammlung</h2><p>Klick auf eine Karte zeigt den Preisverlauf.</p></div></div>
@@ -562,6 +569,21 @@ $("#wunsch").addEventListener("click", e => {
   if (deck || filter) renderWishDeck();
 });
 
+/* ---------- Tauschbörse ---------- */
+function renderTrades() {
+  $("#tausch").hidden = !D.trades;
+  if (!D.trades) return;
+  const rows = D.trades.filter(t => !OWNER || t.from === OWNER || t.to === OWNER);
+  const groups = new Map();
+  rows.forEach(t => { const k = `${t.from}>${t.to}`; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(t); });
+  $("#trade-body").innerHTML = [...groups.values()].map(g => `<div class="wish-head"><h3>${esc(ownerName(g[0].from))} hat für ${esc(ownerName(g[0].to))}</h3>
+      <span class="muted">${count(g)} Karten, gespart ${eur(cost(g))}</span></div>
+    <div class="grid">${g.map(t => `<div class="tile"><div class="img">${cardImg(t, "normal")}${t.q > 1 ? `<span class="qty">${t.q}×</span>` : ""}</div>
+      <div class="meta"><b>${eur(t.p)}</b><span class="muted">${esc(t.sets.join(", "))}</span></div><div class="nm">${esc(t.n)}</div>
+      <div class="nm" title="${esc(t.decks.join(", "))}">für ${esc(t.decks.join(", "))}</div></div>`).join("")}</div>`).join("")
+    || `<p class="empty">Gerade gibt es nichts zu tauschen. Treffer erscheinen, sobald in einem Wunsch-Deck eine Karte fehlt, die jemand anderes übrig hat.</p>`;
+}
+
 /* ---------- Galerie ---------- */
 function fillSelect(sel, label, values) {
   sel.innerHTML = `<option value="">${label}</option>` + values.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
@@ -691,7 +713,7 @@ function renderOwnerSeg() {
 }
 function renderAll(first) {
   CARDS = viewCards();
-  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderWishlist();
+  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderWishlist(); renderTrades();
   first ? setupFilters() : fillFilters();
   renderGrid(); renderBreakdown(); renderAlerts();
 }

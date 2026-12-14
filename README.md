@@ -76,6 +76,15 @@ Die Übersichtsseite zeigt dann je Wunsch-Deck die fehlenden Karten, ihre Kosten
 - Jedes Wunsch-Deck wird für sich gerechnet. Brauchen zwei dieselbe Karte, zählt sie zweimal.
 - Die Decks werden bei jedem Lauf neu gelesen, die Sammlung weiterhin nur auf Wunsch.
 
+## Tauschbörse
+
+Bei mehreren Sammlungen zeigt die Seite, wer wem eine fehlende Karte geben kann:
+
+- **Gesucht** ist, was in einem Deck im Ordner `Wunsch` fehlt.
+- **Tauschbar** ist, was die andere Person in der Sammlung hat und in keinem Deck in `Besitze` steckt.
+  Ohne `Besitze`-Ordner gilt deshalb ihre ganze Sammlung als tauschbar.
+- Maßgeblich ist der zuletzt eingelesene Stand der Sammlung.
+
 ## Mehrere Sammlungen (z. B. Freunde)
 
 In `config.toml` steht pro Sammlung ein `[[collections]]`-Block (Name + Archidekt-ID, die Sammlung muss dort

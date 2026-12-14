@@ -173,6 +173,22 @@ class Test(unittest.TestCase):
         site = json.loads((pa.DOCS / "data.json").read_text())
         self.assertNotIn("Mana Crypt", [c["n"] for c in site["cards"]])
 
+    def test_trades_between_collections(self):
+        self.with_decks()
+        self.cfg = {**self.cfg, "collections": [{"name": "Ich", "id": 1}, {"name": "Mika", "id": MIKA_ID}]}
+        decks = {"ich": [{"kind": "wish", "name": "Traumdeck", "cards": []}],
+                 "mika": [{"kind": "owned", "name": "Mikas Deck", "cards": [{"scryfall_id": "a", "quantity": 1}]}]}
+        mapping = {"a": {"oracle_id": "o-a"}, "b": {"oracle_id": "o-b"}}
+        coll = {"ich": [], "mika": [{"scryfall_id": "a", "quantity": 1, "set": "AAA", "finish": "nonfoil"},
+                                    {"scryfall_id": "b", "quantity": 3, "set": "BBB", "finish": "foil"}]}
+        wish = {"ich": [{"name": "Traumdeck", "missing": [{"oracle_id": "o-a", "name": "A", "quantity": 1},
+                                                        {"oracle_id": "o-b", "name": "B", "quantity": 2}]}]}
+        [t] = pa.trade_list(wish, decks, coll, mapping)   # A steckt in Mikas Deck, nur B ist übrig
+        self.assertEqual((t["from"], t["to"], t["name"], t["quantity"], t["sets"]),
+                         ("mika", "ich", "B", 2, ["BBB Foil"]))
+        self.day("2026-12-01", {1003: (0.2, 1.0)})
+        self.assertIsInstance(json.loads((pa.DOCS / "data.json").read_text())["trades"], list)
+
     def test_wishlist_keeps_last_decks_if_archidekt_fails(self):
         self.with_decks()
         guide = {1003: (0.2, 1.0), 2001: (90.0, None)}

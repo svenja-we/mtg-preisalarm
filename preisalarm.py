@@ -398,6 +398,40 @@ def missing_cards(decks: list[dict], collection: list[dict], mapping: dict) -> l
     return out
 
 
+def trade_list(wishlist: dict, decks: dict, collections: dict, mapping: dict) -> list[dict]:
+    """Wer kann wem was geben? Gesucht: fehlt in einem Wunsch-Deck. Tauschbar: Exemplare aus der
+    Sammlung der anderen Person, die in keinem ihrer Besitze-Decks stecken."""
+    spare, printings = {}, {}
+    for slug, coll in collections.items():
+        bound = count_by_oracle([c for d in decks.get(slug, []) if d["kind"] == "owned" for c in d["cards"]],
+                                mapping)
+        spare[slug] = {o: n - bound.get(o, 0) for o, n in count_by_oracle(coll, mapping).items()
+                       if n > bound.get(o, 0)}
+        for c in coll:
+            m = mapping.get(c["scryfall_id"]) or {}
+            if m.get("oracle_id"):
+                label = c["set"] + (" Foil" if c["finish"] == "foil" else "")
+                printings.setdefault((slug, m["oracle_id"]), {})[label] = m.get("img")
+    out = []
+    for taker, wish_decks in wishlist.items():
+        wanted: dict[str, dict] = {}
+        for d in wish_decks:
+            for c in d["missing"]:
+                w = wanted.setdefault(c["oracle_id"], {"name": c["name"], "quantity": 0, "decks": []})
+                w["quantity"] += c["quantity"]
+                w["decks"].append(d["name"])
+        for giver, have in spare.items():
+            if giver == taker:
+                continue
+            for oid, w in wanted.items():
+                if have.get(oid):
+                    sets = printings.get((giver, oid), {})
+                    out.append({"from": giver, "to": taker, "oracle_id": oid, "name": w["name"],
+                                "quantity": min(w["quantity"], have[oid]), "decks": w["decks"],
+                                "sets": sorted(sets), "img": next((i for i in sets.values() if i), None)})
+    return out
+
+
 def fetch_prints(oracle_id: str, http=http_request, sleep=time.sleep) -> list[dict]:
     """Alle käuflichen Papier-Drucke einer Karte mit Cardmarket-ID."""
     url, out = SCRYFALL_PRINTS_URL.format(oid=oracle_id), []
@@ -753,7 +787,9 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
         notify(cfg, "⚠️ MTG Preisalarm: Hinweis", "\n".join(warnings), tags=["warning"], http=http)
 
     build_site_data(cards, mapping, history, today, created, unmapped + unpriced, owners, meta,
-                    wishlist_data(wishlist, offers, history) if cfg.get("decks") else None)
+                    wishlist_data(wishlist, offers, history) if cfg.get("decks") else None,
+                    trade_data(trade_list(wishlist, decks, collections, mapping), offers)
+                    if cfg.get("decks") and multi else None)
     return 0
 
 
@@ -777,9 +813,18 @@ def wishlist_data(wishlist: dict, offers: dict, history: dict) -> dict:
     return out
 
 
+def trade_data(trades: list[dict], offers: dict) -> list[dict]:
+    rows = []
+    for t in trades:
+        best = offers.get(t["oracle_id"]) or {}
+        rows.append({"from": t["from"], "to": t["to"], "n": t["name"], "q": t["quantity"], "p": best.get("price"),
+                     "img": t["img"], "sets": t["sets"], "decks": t["decks"]})
+    return sorted(rows, key=lambda r: (-(r["p"] or 0) * r["q"], r["n"]))
+
+
 def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
                     guide_created: str | None, missing: int, owners: list[dict], meta: dict,
-                    wishlist: dict | None = None) -> None:
+                    wishlist: dict | None = None, trades: list | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -823,6 +868,7 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
         "alerts": load_json("alerts_log.json", [])[-100:],
         "cards": sorted(by_key.values(), key=lambda x: -x["p"] * x["q"]),
         "wishlist": wishlist,
+        "trades": trades,
     }
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),
