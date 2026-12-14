@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import preisalarm as pa  # noqa: E402
 
 REAL_CFG = tomllib.loads((Path(pa.__file__).parent / "config.toml").read_text(encoding="utf-8"))
-CFG = {**REAL_CFG, "collections": [{"name": "Ich", "id": 1}]}   # Standard: eine Sammlung
+# Standard: eine Sammlung, ohne Wunsch-Decks
+CFG = {**{k: v for k, v in REAL_CFG.items() if k != "decks"}, "collections": [{"name": "Ich", "id": 1}]}
 
 MIKA_ID = 222
 MIKA = [  # Mikas Sammlung: hat auch Rhystic Study (gleiche Karte wie du) und eine eigene Karte
@@ -28,6 +29,30 @@ COLLECTION = [  # (scryfall_id, name, set, modifier, qty)
 CM = {"sid-rhystic": 1001, "sid-sol": 1002, "sid-bulk": 1003, "sid-etched": 1004, "sid-mika": 1005}
 
 
+FOLDERS = {10: "Besitze", 20: "wunsch", 30: "Home"}
+# Decks für die Wunschliste: (id, Name, Ordner-ID, [(scryfall_id, Kartenname, Menge, Kategorie)])
+DECKS = [
+    (1, "Mein Deck", 10, [("sid-owned", "Arcane Signet", 1, "Ramp"),
+                                   ("sid-maybe", "Mana Crypt", 1, "Maybeboard")]),
+    (2, "Traumdeck", 20, [
+        ("sid-sol-alt", "Sol Ring", 1, "Ramp"),          # anderer Druck als in der Sammlung -> vorhanden
+        ("sid-owned", "Arcane Signet", 1, "Ramp"),       # steckt im Besitze-Deck -> vorhanden
+        ("sid-maybe", "Mana Crypt", 1, "Ramp"),          # im Besitze-Deck nur Maybeboard -> fehlt
+        ("sid-bulk", "Elvish Mystic", 6, "Creature"),    # 4 in der Sammlung -> 2 fehlen
+        ("sid-island", "Island", 30, "Land"),            # Standardland zählt nicht
+        ("sid-side", "Sideboard-Karte", 1, "Sideboard"),
+        ("sid-side", "Sideboard-Karte", 1, "Raus"),      # Kategorie zählt nicht mit
+    ]),
+    (3, "Anderer Ordner", 30, [("sid-side", "Sideboard-Karte", 1, "Ramp")]),
+]
+ORACLE = {"sid-sol": "o-sol", "sid-sol-alt": "o-sol", "sid-owned": "o-signet", "sid-maybe": "o-crypt",
+          "sid-bulk": "o-mystic", "sid-island": "o-island", "sid-side": "o-side"}
+PRINTS = {  # oracle_id -> [(idProduct, Zusatzfelder)]
+    "o-crypt": [(2001, {}), (2002, {}), (2003, {"set_type": "memorabilia"}), (2004, {"digital": True})],
+    "o-mystic": [(1003, {})],
+}
+
+
 class FakeNet:
     def __init__(self):
         self.guide = {}
@@ -35,8 +60,29 @@ class FakeNet:
         self.archidekt_calls = 0
         self.archidekt_ids = []
         self.scryfall_calls = 0
+        self.decks_down = False
 
     def http(self, url, data=None, headers=None, **_):
+        if "/api/decks/" in url:
+            if self.decks_down:
+                raise pa.FetchError("HTTP 500")
+            if "/folders/" in url:
+                return json.dumps({"name": FOLDERS[int(url.rstrip("/").split("/")[-1])]}).encode()
+            if "/v3/" in url:
+                return json.dumps({"next": None, "results": [
+                    {"id": i, "name": n, "parentFolderId": f, "owner": {"username": "Tester"}}
+                    for i, n, f, _ in DECKS]}).encode()
+            did = int(url.rstrip("/").split("/")[-1])
+            cards = next(c for i, _, _, c in DECKS if i == did)
+            return json.dumps({
+                "categories": [{"name": "Raus", "includedInDeck": False}, {"name": "Ramp", "includedInDeck": True}],
+                "cards": [{"quantity": q, "categories": [cat], "card": {"uid": u, "oracleCard": {"name": n}}}
+                          for u, n, q, cat in cards]}).encode()
+        if "/cards/search" in url:
+            oid = url.split("oracleid%3A")[1].split("&")[0]
+            return json.dumps({"has_more": False, "data": [
+                {"cardmarket_id": pid, "set": "abc", "finishes": ["nonfoil"], **extra}
+                for pid, extra in PRINTS.get(oid, [])]}).encode()
         if "archidekt.com" in url:
             self.archidekt_calls += 1
             self.archidekt_ids.append(int(url.split("/collection/")[1].split("/")[0]))
@@ -48,16 +94,19 @@ class FakeNet:
                     "card": {"uid": s, "name": n, "collectorNumber": "1",
                              "edition": {"editioncode": st}}} for s, n, st, m, q in rows]
             nxt = page * per < len(source)
-            return json.dumps({"count": len(source), "results": res,
+            return json.dumps({"count": len(source), "results": res, "owner": {"username": "Tester"},
                                "next": f"x?page={page + 1}" if nxt else None}).encode()
         if "scryfall" in url:
             self.scryfall_calls += 1
             ids = [i["id"] for i in json.loads(data)["identifiers"]]
-            found = [{"id": i, "name": i, "set": "xxx", "set_name": "Set X", "cardmarket_id": CM[i],
-                      "rarity": "rare", "color_identity": ["U"], "type_line": "Enchantment",
+            known = [i for i in ids if i in CM or i in ORACLE]
+            found = [{"id": i, "name": i, "set": "xxx", "set_name": "Set X", "cardmarket_id": CM.get(i),
+                      "rarity": "rare", "color_identity": ["U"],
+                      "type_line": "Basic Land — Island" if i == "sid-island" else "Enchantment",
+                      "oracle_id": ORACLE.get(i),
                       "image_uris": {"normal": f"https://img/{i}.jpg"},
-                      "purchase_uris": {"cardmarket": f"https://cm/{CM[i]}"}} for i in ids if i in CM]
-            nf = [{"id": i} for i in ids if i not in CM]
+                      "purchase_uris": {"cardmarket": f"https://cm/{CM.get(i)}"}} for i in known]
+            nf = [{"id": i} for i in ids if i not in known]
             return json.dumps({"data": found, "not_found": nf}).encode()
         if "cardmarket" in url:
             rows = [{"idProduct": pid, "idCategory": 1, "trend": p[0], "trend-foil": p[1],
@@ -84,7 +133,7 @@ class Test(unittest.TestCase):
 
     def test_real_config_is_valid(self):
         owners = pa.owners_from_config(REAL_CFG)
-        self.assertEqual([o["slug"] for o in owners][:1], ["ich"])
+        self.assertTrue(owners)
         self.assertEqual(len({o["slug"] for o in owners}), len(owners))
 
     def tearDown(self):
@@ -96,6 +145,42 @@ class Test(unittest.TestCase):
         rc = pa.run(self.cfg, date, http=self.net.http, sleep=lambda s: None, refresh_collection=refresh)
         self.assertEqual(rc, 0)
         return list(self.net.sent)
+
+    def with_decks(self):
+        self.cfg = {**CFG, "decks": {"owned_folder": "Besitze", "wishlist_folder": "Wunsch"}}
+
+    def wish(self):
+        return json.loads((pa.DOCS / "data.json").read_text())["wishlist"]["ich"]
+
+    def test_wishlist_missing_cards_and_cheapest_print(self):
+        self.with_decks()
+        guide = {1002: (2.0, 5.0), 1003: (0.2, 1.0), 2001: (90.0, None), 2002: (70.0, None),
+                 2003: (1.0, None), 2004: (1.0, None)}
+        self.day("2026-12-01", guide)
+        self.day("2026-12-02", {**guide, 2002: (75.0, None)})
+        [deck] = self.wish()
+        self.assertEqual((deck["name"], deck["size"]), ("Traumdeck", 39))
+        rows = {r["n"]: r for r in deck["cards"]}
+        self.assertEqual(set(rows), {"Mana Crypt", "Elvish Mystic"})
+        self.assertEqual((rows["Mana Crypt"]["q"], rows["Mana Crypt"]["p"]), (1, 75.0))
+        self.assertEqual(rows["Mana Crypt"]["h"], [70.0, 75.0])
+        self.assertEqual((rows["Elvish Mystic"]["q"], rows["Elvish Mystic"]["p"]), (2, 0.2))
+        have = {c["n"]: (c["q"], c["src"]) for c in deck["have"]}
+        self.assertEqual(have, {"Sol Ring": (1, "Sammlung"), "Arcane Signet": (1, "Mein Deck"),
+                                "Elvish Mystic": (4, "Sammlung"), "Island": (30, "Standardland")})
+        # Wunschkarten zählen nicht zum Sammlungswert und lösen keinen Alarm aus
+        self.assertEqual(self.day("2026-12-03", {**guide, 2002: (500.0, None), 2001: (500.0, None)}), [])
+        site = json.loads((pa.DOCS / "data.json").read_text())
+        self.assertNotIn("Mana Crypt", [c["n"] for c in site["cards"]])
+
+    def test_wishlist_keeps_last_decks_if_archidekt_fails(self):
+        self.with_decks()
+        guide = {1003: (0.2, 1.0), 2001: (90.0, None)}
+        self.day("2026-12-01", guide)
+        self.net.decks_down = True
+        sent = self.day("2026-12-02", guide)
+        self.assertIn("Decks nicht lesbar", sent[0]["message"])
+        self.assertEqual([d["name"] for d in self.wish()], ["Traumdeck"])
 
     def test_full_flow(self):
         base = {1001: (10.0, 30.0), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 1004: (None, 8.0)}

@@ -16,6 +16,11 @@ id = 743006
 # Pause zwischen zwei Seitenabrufen in Sekunden (Archidekt bremst sonst mit HTTP 429)
 page_delay_seconds = 2.0
 
+# Wunsch-Decks: Diese Ordner legst du in Archidekt an. Ordner und Decks müssen öffentlich sein.
+[decks]
+owned_folder = "Besitze"     # Decks, die du schon hast (ihre Karten gelten als vorhanden)
+wishlist_folder = "Wunsch"   # Decks, die du dir holen möchtest
+
 [alarm]
 # Ein Alarm kommt nur, wenn ALLE drei Bedingungen erfüllt sind:
 min_increase_percent = 30   # Anstieg gegenüber dem Durchschnitt der letzten Tage, in %

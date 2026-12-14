@@ -20,6 +20,7 @@ import sys
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -30,6 +31,10 @@ USER_AGENT = "mtg-preisalarm/1.0 (privates Sammlungs-Tool)"
 
 ARCHIDEKT_URL = "https://archidekt.com/api/collection/{cid}/?page={page}"
 SCRYFALL_COLLECTION_URL = "https://api.scryfall.com/cards/collection"
+DECK_LIST_URL = "https://archidekt.com/api/decks/v3/?ownerUsername={user}&ownerexact=true&page={page}"
+DECK_URL = "https://archidekt.com/api/decks/{did}/"
+FOLDER_URL = "https://archidekt.com/api/decks/folders/{fid}/"
+SCRYFALL_PRINTS_URL = "https://api.scryfall.com/cards/search?q=oracleid%3A{oid}&unique=prints"
 PRICE_GUIDE_URL = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_1.json"
 
 FINISH_LABEL = {"nonfoil": "", "foil": "Foil"}
@@ -205,7 +210,7 @@ def update_mapping(collection: list[dict], mapping: dict, today: str,
     for c in collection:
         sid = c["scryfall_id"]
         m = mapping.get(sid)
-        if m is None or (m.get("cm") and m.get("v", 1) < MAP_VERSION):
+        if m is None or ((m.get("cm") or "v" in m) and m.get("v", 1) < MAP_VERSION):
             todo.append(sid)
         elif m.get("cm") is None:
             checked = dt.date.fromisoformat(m.get("checked", "2000-01-01"))
@@ -229,7 +234,7 @@ def update_mapping(collection: list[dict], mapping: dict, today: str,
     return mapping
 
 
-MAP_VERSION = 2  # Version 2: zusätzlich Bild, Farbe, Seltenheit, Typ für die Übersichtsseite
+MAP_VERSION = 3  # 2: Bild, Farbe, Seltenheit, Typ für die Seite; 3: Oracle-ID für die Wunsch-Decks
 
 
 def scryfall_entry(card: dict, today: str) -> dict:
@@ -248,6 +253,8 @@ def scryfall_entry(card: dict, today: str) -> dict:
         "colors": "".join(colors) if colors is not None else "",
         "rarity": card.get("rarity"),
         "type": main_type(type_line),
+        "oracle_id": card.get("oracle_id") or (faces[0].get("oracle_id") if faces else None),
+        "basic": "Basic" in type_line.split("—")[0],
         "checked": today,
     }
 
@@ -259,6 +266,182 @@ def main_type(type_line: str) -> str:
         if t in left:
             return t
     return "Sonstiges"
+
+
+# --------------------------------------------------------------------------- 2b. Decks (Besitz / Wunsch)
+
+def fetch_json(url: str, http=http_request) -> dict:
+    try:
+        return json.loads(http(url))
+    except json.JSONDecodeError as e:
+        raise FetchError(f"{short(url)}: keine JSON-Antwort") from e
+
+
+def main_board(deck: dict) -> list[dict]:
+    """[{scryfall_id, name, quantity}] ohne Maybeboard, Sideboard und nicht mitgezählte Kategorien."""
+    excluded = {"maybeboard", "sideboard"} | {
+        c["name"].lower() for c in deck.get("categories") or [] if not c.get("includedInDeck", True)}
+    out = []
+    for e in deck.get("cards") or []:
+        cats = e.get("categories") or []
+        card = e.get("card") or {}
+        if e.get("deletedAt") or not card.get("uid") or (cats and cats[0].lower() in excluded):
+            continue
+        out.append({"scryfall_id": card["uid"], "name": (card.get("oracleCard") or {}).get("name", "?"),
+                    "quantity": int(e.get("quantity") or 1)})
+    return out
+
+
+def folder_name(folder_id: int, http=http_request) -> str:
+    """Name eines öffentlichen Deck-Ordners; leer, wenn der Ordner nicht (mehr) öffentlich ist."""
+    try:
+        return fetch_json(FOLDER_URL.format(fid=folder_id), http).get("name") or ""
+    except FetchError as e:
+        if "HTTP 404" in str(e):
+            return ""
+        raise
+
+
+def fetch_decks(username: str, folders: dict[str, str], page_delay: float,
+                http=http_request, sleep=time.sleep) -> list[dict]:
+    """Öffentliche Decks aus einem der Ordner. folders = {"owned": Ordnername, "wish": Ordnername}."""
+    wanted = {name.strip().lower(): kind for kind, name in folders.items()}
+    listed, page = [], 1
+    while True:
+        body = fetch_json(DECK_LIST_URL.format(user=urllib.parse.quote(username), page=page), http)
+        listed += [d for d in body.get("results", [])
+                   if ((d.get("owner") or {}).get("username") or "").lower() == username.lower()]
+        if not body.get("next"):
+            break
+        page += 1
+        sleep(page_delay)
+    kinds: dict[int, str | None] = {}
+    for fid in sorted({d["parentFolderId"] for d in listed if d.get("parentFolderId")}):
+        sleep(page_delay)
+        kinds[fid] = wanted.get(folder_name(fid, http).strip().lower())
+    decks = []
+    for d in listed:
+        kind = kinds.get(d.get("parentFolderId"))
+        if kind:
+            sleep(page_delay)
+            cards = main_board(fetch_json(DECK_URL.format(did=d["id"]), http))
+            decks.append({"id": d["id"], "name": d["name"], "kind": kind, "cards": cards,
+                          "img": d.get("customFeatured") or d.get("featured") or None})
+    return decks
+
+
+def load_decks(owner: dict, meta: dict, cfg: dict, warnings: list[str],
+               http=http_request, sleep=time.sleep) -> list[dict]:
+    """Decks frisch von Archidekt; klappt das nicht, der gespeicherte Stand."""
+    slug = owner["slug"]
+    name = f"decks_{slug}.json"
+    delay = cfg["archidekt"]["page_delay_seconds"]
+    try:
+        info = meta.setdefault(slug, {})
+        if not info.get("username"):
+            body = fetch_json(ARCHIDEKT_URL.format(cid=owner["id"], page=1), http)
+            user = (body.get("owner") or {}).get("username")
+            if not user:
+                raise FetchError("Benutzername nicht gefunden")
+            info["username"] = user
+        folders = {"owned": cfg["decks"]["owned_folder"], "wish": cfg["decks"]["wishlist_folder"]}
+        decks = fetch_decks(info["username"], folders, delay, http=http, sleep=sleep)
+        save_json(name, decks)
+        log(f"  Decks von {owner['name']}: {sum(d['kind'] == 'owned' for d in decks)} im Besitz, "
+            f"{sum(d['kind'] == 'wish' for d in decks)} auf der Wunschliste")
+        return decks
+    except FetchError as e:
+        warnings.append(f"{owner['name']}: Decks nicht lesbar ({e}) – nutze den gespeicherten Stand.")
+        log("  " + warnings[-1])
+        return load_json(name, [])
+
+
+def count_by_oracle(cards: list[dict], mapping: dict) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for c in cards:
+        oid = (mapping.get(c["scryfall_id"]) or {}).get("oracle_id")
+        if oid:
+            out[oid] = out.get(oid, 0) + c["quantity"]
+    return out
+
+
+def missing_cards(decks: list[dict], collection: list[dict], mapping: dict) -> list[dict]:
+    """Je Wunsch-Deck: welche Karten (Oracle-ID) fehlen und welche schon da sind (mit Herkunft).
+    Standardländer gelten immer als vorhanden."""
+    in_collection = count_by_oracle(collection, mapping)
+    owned = [d for d in decks if d["kind"] == "owned"]
+    in_decks = count_by_oracle([c for d in owned for c in d["cards"]], mapping)
+    deck_names: dict[str, list[str]] = {}
+    for d in owned:
+        for oid in count_by_oracle(d["cards"], mapping):
+            deck_names.setdefault(oid, []).append(d["name"])
+    out = []
+    for d in decks:
+        if d["kind"] != "wish":
+            continue
+        info, missing, present = {}, [], []
+        for c in d["cards"]:
+            m = mapping.get(c["scryfall_id"]) or {}
+            if m.get("oracle_id"):
+                info[m["oracle_id"]] = (c["name"], m)
+        for oid, need in count_by_oracle(d["cards"], mapping).items():
+            name, m = info[oid]
+            have = need if m.get("basic") else min(need, max(in_collection.get(oid, 0), in_decks.get(oid, 0)))
+            if need > have:
+                missing.append({"oracle_id": oid, "name": name, "quantity": need - have})
+            if have:
+                source = ("Standardland" if m.get("basic") else
+                          "Sammlung" if in_collection.get(oid) else ", ".join(deck_names[oid]))
+                present.append({"name": name, "quantity": have, "img": m.get("img"), "source": source})
+        out.append({"id": d["id"], "name": d["name"], "img": d.get("img"),
+                    "size": sum(c["quantity"] for c in d["cards"]), "missing": missing, "present": present})
+    return out
+
+
+def fetch_prints(oracle_id: str, http=http_request, sleep=time.sleep) -> list[dict]:
+    """Alle käuflichen Papier-Drucke einer Karte mit Cardmarket-ID."""
+    url, out = SCRYFALL_PRINTS_URL.format(oid=oracle_id), []
+    while url:
+        body = fetch_json(url, http)
+        for c in body.get("data", []):
+            if (not c.get("cardmarket_id") or c.get("digital") or c.get("oversized")
+                    or c.get("set_type") == "memorabilia" or c.get("border_color") == "gold"):
+                continue
+            faces = c.get("card_faces") or []
+            imgs = c.get("image_uris") or (faces[0].get("image_uris") if faces else None) or {}
+            finishes = c.get("finishes") or ["nonfoil"]
+            out.append({"cm": c["cardmarket_id"], "s": (c.get("set") or "").upper(), "img": imgs.get("normal"),
+                        "u": (c.get("purchase_uris") or {}).get("cardmarket"),
+                        "f": sorted({"nonfoil" if f == "nonfoil" else "foil" for f in finishes})})
+        url = body.get("next_page") if body.get("has_more") else None
+        sleep(0.5)  # Scryfall erlaubt bei der Suche nur wenige Abrufe pro Sekunde
+    return out
+
+
+def update_prints(oracle_ids: set[str], prints: dict, today: str, warnings: list[str],
+                  http=http_request, sleep=time.sleep, recheck_days: int = 30) -> dict:
+    """prints[oracle_id] = {"checked": Datum, "prints": [...]}"""
+    today_d = dt.date.fromisoformat(today)
+    todo = sorted(o for o in oracle_ids if o not in prints
+                  or (today_d - dt.date.fromisoformat(prints[o]["checked"])).days >= recheck_days)
+    if todo:
+        log(f"  Scryfall: Drucke für {len(todo)} fehlende Karten suchen")
+    failed = 0
+    for oid in todo:
+        try:
+            prints[oid] = {"checked": today, "prints": fetch_prints(oid, http=http, sleep=sleep)}
+        except FetchError:
+            failed += 1
+    if failed:
+        warnings.append(f"Für {failed} fehlende Karten konnte Scryfall keine Drucke liefern.")
+    return prints
+
+
+def cheapest_print(prints: list[dict], guide: dict) -> dict | None:
+    """Günstigster Trend über alle Drucke und Finishes."""
+    offers = [{**p, "price": (guide.get(p["cm"]) or {}).get(f)} for p in prints for f in p["f"]]
+    offers = [o for o in offers if o["price"] is not None]
+    return min(offers, key=lambda o: o["price"]) if offers else None
 
 
 # --------------------------------------------------------------------------- 3. Cardmarket-Preise
@@ -464,7 +647,7 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
                     raise FetchError("Archidekt lieferte eine leere Sammlung")
                 coll = fresh
                 save_json(f"collection_{slug}.json", coll)
-                meta[slug] = {"loaded": today, "entries": len(coll)}
+                meta[slug] = {**meta.get(slug, {}), "loaded": today, "entries": len(coll)}
             except FetchError as e:
                 first_error = first_error or e
                 if coll:
@@ -480,17 +663,31 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
         collections[slug] = coll
     if not any(collections.values()):
         raise first_error or FetchError("Keine Sammlung vorhanden")
+
+    # 1b. Decks aus den Ordnern Besitze/Wunsch (wenige Abrufe, deshalb bei jedem Lauf)
+    decks: dict[str, list[dict]] = {}
+    if cfg.get("decks"):
+        for o in owners:
+            decks[o["slug"]] = load_decks(o, meta, cfg, warnings, http=http, sleep=sleep)
     save_json("collection_meta.json", meta, pretty=True)
 
     # 2. Zuordnung (einmal für alle Sammlungen)
     log("2/5 Cardmarket-IDs über Scryfall zuordnen …")
     everything = [e for coll in collections.values() for e in coll]
+    everything += [c for ds in decks.values() for d in ds for c in d["cards"]]
     mapping = update_mapping(everything, load_json("scryfall_map.json", {}), today, http=http, sleep=sleep)
     save_json("scryfall_map.json", mapping)
+    wishlist = {slug: missing_cards(ds, collections.get(slug, []), mapping) for slug, ds in decks.items()}
+    missing_ids = {c["oracle_id"] for ds in wishlist.values() for d in ds for c in d["missing"]}
+    prints = load_json("prints_map.json", {})
+    if missing_ids:
+        prints = update_prints(missing_ids, prints, today, warnings, http=http, sleep=sleep)
+        save_json("prints_map.json", prints)
 
     # 3. Preis-Guide
     log("3/5 Cardmarket-Preis-Guide laden …")
     wanted_ids = {m["cm"] for m in mapping.values() if m.get("cm")}
+    wanted_ids |= {p["cm"] for o in missing_ids for p in (prints.get(o) or {}).get("prints", [])}
     guide, created = parse_price_guide(http(PRICE_GUIDE_URL, headers={"Accept": "*/*"}), wanted_ids)
     log(f"  Preis-Guide vom {created}: {len(guide)} deiner Produkte gefunden")
 
@@ -517,7 +714,9 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
     history = load_json("history.json", {"dates": [], "prices": {}})
     state = load_json("alert_state.json", {})
     alerts = find_alerts(cards, history, state, today, cfg)
-    history = update_history(history, today, prices_today, cfg["history"]["keep_days"])
+    offers = {o: cheapest_print((prints.get(o) or {}).get("prints", []), guide) for o in missing_ids}
+    wish_prices = {f"w:{o}": best["price"] for o, best in offers.items() if best}
+    history = update_history(history, today, {**prices_today, **wish_prices}, cfg["history"]["keep_days"])
     save_json("history.json", history)
 
     total = sum(owner_total.values())
@@ -553,12 +752,34 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
     if warnings and cfg["ntfy"].get("notify_on_error"):
         notify(cfg, "⚠️ MTG Preisalarm: Hinweis", "\n".join(warnings), tags=["warning"], http=http)
 
-    build_site_data(cards, mapping, history, today, created, unmapped + unpriced, owners, meta)
+    build_site_data(cards, mapping, history, today, created, unmapped + unpriced, owners, meta,
+                    wishlist_data(wishlist, offers, history) if cfg.get("decks") else None)
     return 0
 
 
+def wishlist_data(wishlist: dict, offers: dict, history: dict) -> dict:
+    """{Sammlung: [Deck mit fehlenden Karten samt günstigstem Preis und Verlauf]} für die Seite."""
+    out = {}
+    for slug, decks in wishlist.items():
+        out[slug] = []
+        for d in decks:
+            rows = []
+            for c in d["missing"]:
+                best = offers.get(c["oracle_id"]) or {}
+                rows.append({"n": c["name"], "q": c["quantity"], "p": best.get("price"), "s": best.get("s"),
+                             "img": best.get("img"), "u": best.get("u"),
+                             "h": history["prices"].get(f"w:{c['oracle_id']}", [])})
+            rows.sort(key=lambda r: -(r["p"] or 0) * r["q"])
+            have = [{"n": c["name"], "q": c["quantity"], "img": c["img"], "src": c["source"]}
+                    for c in sorted(d["present"], key=lambda c: c["name"])]
+            out[slug].append({"id": d["id"], "name": d["name"], "img": d["img"], "size": d["size"],
+                              "cards": rows, "have": have})
+    return out
+
+
 def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
-                    guide_created: str | None, missing: int, owners: list[dict], meta: dict) -> None:
+                    guide_created: str | None, missing: int, owners: list[dict], meta: dict,
+                    wishlist: dict | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -601,6 +822,7 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
         "value_by_owner": value_by_owner,
         "alerts": load_json("alerts_log.json", [])[-100:],
         "cards": sorted(by_key.values(), key=lambda x: -x["p"] * x["q"]),
+        "wishlist": wishlist,
     }
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),

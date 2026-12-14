@@ -53,13 +53,28 @@ Danach läuft es automatisch jeden Morgen.
 
 ## Sammlung aktualisieren
 
-Der tägliche automatische Lauf liest Archidekt **nicht** neu ein, sondern rechnet mit dem zuletzt
+Der tägliche automatische Lauf liest die Sammlung **nicht** neu ein, sondern rechnet mit dem zuletzt
 gespeicherten Stand deiner Sammlung. Wenn du Karten in Archidekt hinzugefügt oder entfernt hast:
 
 **Actions → MTG Preisalarm → Run workflow → Haken bei „Sammlung neu laden“ → Run workflow**
 
 Bei mehreren Sammlungen werden standardmäßig alle neu geladen. Um nur eine neu zu laden, trägst du zusätzlich
 ihren Namen (z. B. `mika`) im Feld „nur_sammlung“ ein.
+
+## Wunsch-Decks
+
+Lege in Archidekt zwei Deck-Ordner an: **Besitze** für deine vorhandenen Decks und **Wunsch** für die,
+die du dir holen möchtest, und verschiebe die Decks hinein (direkt in den Ordner, nicht in Unterordner).
+Ordner und Decks müssen öffentlich sein, private und ungelistete werden nicht gefunden. Die Ordnernamen
+kannst du in `config.toml` unter `[decks]` ändern.
+
+Die Übersichtsseite zeigt dann je Wunsch-Deck die fehlenden Karten, ihre Kosten und den Verlauf:
+
+- Gezählt wird nur das Main Board (mit Commander), ohne Maybeboard und Sideboard. Standardländer zählen nicht.
+- Vorhanden ist eine Karte, wenn sie in der Sammlung oder in einem Besitze-Deck steckt, egal in welchem Druck.
+- Preis ist der günstigste Cardmarket-Trend über alle Drucke (Foil oder Nonfoil).
+- Jedes Wunsch-Deck wird für sich gerechnet. Brauchen zwei dieselbe Karte, zählt sie zweimal.
+- Die Decks werden bei jedem Lauf neu gelesen, die Sammlung weiterhin nur auf Wunsch.
 
 ## Mehrere Sammlungen (z. B. Freunde)
 

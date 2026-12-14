@@ -164,6 +164,19 @@ svg.line .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; 
 svg.line .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); padding: 4px 9px; border-radius: 6px;
   font-size: .85rem; white-space: nowrap; transform: translate(-50%, -115%); display: none; z-index: 5; }
+.wish-decks { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 18px; margin-top: 24px; }
+.wish-deck { display: flex; flex-direction: column; padding: 0; border: 2px solid transparent; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow); overflow: hidden; text-align: left; cursor: pointer; }
+.wish-deck[aria-pressed="true"] { border-color: var(--accent); }
+.wish-deck .cover { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: var(--line); display: block; }
+.wish-deck .body { padding: 10px 14px 14px; display: grid; gap: 6px; }
+.wish-deck .price { font-family: "Alegreya", Georgia, serif; font-size: 1.7rem; font-weight: 700; line-height: 1; }
+.wish-deck .progress { height: 8px; background: var(--line); border-radius: 999px; overflow: hidden; }
+.wish-deck .progress span { display: block; height: 100%; background: var(--up); }
+.wish-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin: 28px 0 16px; }
+.wish-head h3 { margin: 0; }
+a.tile { text-decoration: none; color: inherit; }
+div.tile { cursor: default; }
+.tile .src { font-size: .82rem; color: var(--up); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 details.table-view { margin-top: 8px; font-size: .9rem; }
 details.table-view summary { cursor: pointer; color: var(--muted); }
 details.table-view table { box-shadow: none; margin-top: 6px; }
@@ -246,6 +259,23 @@ footer { padding: 30px 0 50px; color: var(--muted); font-size: .88rem; border-to
         <div><h3>Gestiegen</h3><ul class="mover-list" id="gainers"></ul></div>
         <div><h3>Gefallen</h3><ul class="mover-list" id="losers"></ul></div>
       </div>
+    </div>
+  </section>
+
+  <section class="block" id="wunsch" hidden>
+    <div class="wrap">
+      <div class="block-head"><div><h2>Wunsch-Decks</h2><p>Was dir noch fehlt, jeweils in der günstigsten Version. Jedes Deck zählt für sich.</p></div></div>
+      <div id="wish-body">
+        <div class="total" id="wish-total"></div>
+        <p class="muted" id="wish-sub"></p>
+        <div class="chart-box"><div class="chart-head"><h3>Kosten der heute fehlenden Karten</h3></div>
+          <div id="wish-chart" style="position:relative"></div></div>
+        <div class="wish-decks" id="wish-decks"></div>
+        <div class="wish-head"><h3 id="wish-title"></h3>
+          <div class="seg" role="group" aria-label="Karten filtern" id="wish-filter"></div></div>
+        <div class="grid" id="wish-cards"></div>
+      </div>
+      <p class="empty" id="wish-empty" hidden>Noch kein Deck im Ordner „Wunsch“. Lege in Archidekt öffentliche Ordner „Wunsch“ und „Besitze“ an und verschiebe deine Decks hinein, dann erscheint es nach dem nächsten Lauf hier.</p>
     </div>
   </section>
 
@@ -458,6 +488,80 @@ function renderMovers() {
   $("#losers").innerHTML = down.length ? down.map(item).join("") : none;
 }
 
+/* ---------- Wunsch-Decks ---------- */
+/* Kosten je Tag für eine Kartenliste. Gerechnet wird immer mit den heute fehlenden Karten; vor dem ersten
+   Messwert einer Karte gilt ihr erster bekannter Preis. */
+function costSeries(cards) {
+  return D.dates.map((_, i) => cards.reduce((s, c) => {
+    let v = null;
+    for (let j = i; j >= 0 && v == null; j--) v = c.h[j];
+    if (v == null) v = c.h.find(x => x != null);
+    return s + (v || 0) * c.q;
+  }, 0));
+}
+function wishDelta(cards) {
+  const i = pastIndex(7);
+  if (i < 0 || !cards.some(c => c.h.slice(0, i + 1).some(v => v != null))) return "";
+  const s = costSeries(cards), d = s[s.length - 1] - s[i];
+  return ` <span class="${sign(d)}">${arrow(d)} ${eur(Math.abs(d))} in 7 Tagen</span>`;
+}
+function drawWishChart(cards) {
+  /* erst ab dem ersten Tag mit Wunsch-Preisen zeichnen */
+  const start = D.dates.findIndex((_, i) => cards.some(c => c.h[i] != null));
+  const s = costSeries(cards);
+  lineChart($("#wish-chart"), start < 0 ? [] : D.dates.slice(start), start < 0 ? [] : s.slice(start));
+}
+let wishCards = [], wishDecks = [], wishSel = null, wishFilter = "missing";
+const cost = cards => cards.reduce((s, c) => s + (c.p || 0) * c.q, 0);
+const count = cards => cards.reduce((s, c) => s + c.q, 0);
+const deckKey = d => `${d.owner}:${d.id}`;
+function wishTile(c, missing) {
+  const img = `<div class="img">${cardImg(c, "normal")}${c.q > 1 ? `<span class="qty">${c.q}×</span>` : ""}</div>`;
+  if (!missing) return `<div class="tile">${img}<div class="src">✓ ${esc(c.src)}</div><div class="nm">${esc(c.n)}</div></div>`;
+  const body = `${img}<div class="meta"><b>${eur(c.p)}</b><span class="muted">fehlt${c.s ? ` · ${esc(c.s)}` : ""}</span></div><div class="nm">${esc(c.n)}</div>`;
+  return c.u ? `<a class="tile" href="${esc(cmLink(c.u))}" target="_blank" rel="noopener noreferrer">${body}</a>` : `<div class="tile">${body}</div>`;
+}
+function renderWishDeck() {
+  const d = wishDecks.find(x => deckKey(x) === wishSel);
+  $("#wish-decks").innerHTML = wishDecks.map(x => {
+    const own = x.size - count(x.cards);
+    return `<button class="wish-deck" data-deck="${esc(deckKey(x))}" aria-pressed="${deckKey(x) === wishSel}">
+      ${x.img ? `<img class="cover" src="${esc(x.img)}" alt="" loading="lazy">` : `<span class="cover"></span>`}
+      <span class="body">${multi() && !OWNER ? `<span><span class="own">${esc(ownerName(x.owner))}</span></span>` : ""}<b>${esc(x.name)}</b>
+        <span class="price">${eur(cost(x.cards))}</span>
+        <span class="progress"><span style="width:${x.size ? (own / x.size * 100).toFixed(1) : 0}%"></span></span>
+        <span class="muted">${own} von ${x.size} Karten vorhanden</span><span>${wishDelta(x.cards)}</span></span></button>`;
+  }).join("");
+  $("#wish-title").innerHTML = `${esc(d.name)} <a class="muted" href="https://archidekt.com/decks/${d.id}" target="_blank" rel="noopener">auf Archidekt</a>`;
+  const opts = [["missing", `Fehlt (${count(d.cards)})`], ["have", `Vorhanden (${count(d.have)})`], ["all", "Alle"]];
+  $("#wish-filter").innerHTML = opts.map(([v, t]) => `<button data-wf="${v}" aria-pressed="${v === wishFilter}">${t}</button>`).join("");
+  const tiles = (wishFilter !== "have" ? d.cards.map(c => wishTile(c, true)) : [])
+    .concat(wishFilter !== "missing" ? d.have.map(c => wishTile(c, false)) : []);
+  $("#wish-cards").innerHTML = tiles.join("") || `<p class="empty">${wishFilter === "missing" ? "Dir fehlt keine Karte aus diesem Deck." : "Noch keine Karte aus diesem Deck vorhanden."}</p>`;
+}
+function renderWishlist() {
+  $("#wunsch").hidden = !D.wishlist;
+  if (!D.wishlist) return;
+  wishDecks = D.owners.filter(o => !OWNER || o.id === OWNER)
+    .flatMap(o => (D.wishlist[o.id] || []).map(d => ({...d, owner: o.id})));
+  $("#wish-body").hidden = !wishDecks.length;
+  $("#wish-empty").hidden = !!wishDecks.length;
+  if (!wishDecks.length) return;
+  if (!wishDecks.some(d => deckKey(d) === wishSel)) wishSel = deckKey(wishDecks[0]);
+  wishCards = wishDecks.flatMap(d => d.cards);
+  const noPrice = count(wishCards.filter(c => c.p == null));
+  $("#wish-total").textContent = eur(cost(wishCards));
+  $("#wish-sub").innerHTML = `${count(wishCards)} fehlende Karten in ${wishDecks.length} ${wishDecks.length === 1 ? "Deck" : "Decks"}${noPrice ? `, davon ${noPrice} ohne Preis` : ""}${wishDelta(wishCards)}`;
+  renderWishDeck();
+  drawWishChart(wishCards);
+}
+$("#wunsch").addEventListener("click", e => {
+  const deck = e.target.closest("[data-deck]"), filter = e.target.closest("[data-wf]");
+  if (deck) wishSel = deck.dataset.deck;
+  if (filter) wishFilter = filter.dataset.wf;
+  if (deck || filter) renderWishDeck();
+});
+
 /* ---------- Galerie ---------- */
 function fillSelect(sel, label, values) {
   sel.innerHTML = `<option value="">${label}</option>` + values.map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
@@ -570,7 +674,7 @@ $("#period").addEventListener("click", e => {
   $("#period").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b));
   renderMovers();
 });
-let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { const v = currentValues(); lineChart($("#value-chart"), v.map(x => x[0]), v.map(x => x[1])); }, 150); });
+let rT; addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(() => { const v = currentValues(); lineChart($("#value-chart"), v.map(x => x[0]), v.map(x => x[1])); if (!$("#wunsch").hidden && !$("#wish-body").hidden) drawWishChart(wishCards); }, 150); });
 
 function renderStand() {
   const loaded = o => o.loaded ? dDE(o.loaded) : "–";
@@ -587,7 +691,7 @@ function renderOwnerSeg() {
 }
 function renderAll(first) {
   CARDS = viewCards();
-  renderStand(); renderOwnerSeg(); renderHero(); renderMovers();
+  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderWishlist();
   first ? setupFilters() : fillFilters();
   renderGrid(); renderBreakdown(); renderAlerts();
 }

@@ -4,7 +4,7 @@ on:
   schedule:
     # täglich 05:17 UTC = 06:17 Uhr (Winter) bzw. 07:17 Uhr (Sommer) in Deutschland.
     # Cardmarket aktualisiert den Preis-Guide nachts gegen 02–03 Uhr.
-    # Der automatische Lauf nutzt die gespeicherte Sammlung und fragt Archidekt NICHT ab.
+    # Der automatische Lauf nutzt die gespeicherte Sammlung; von Archidekt liest er nur die Decks in Besitze/Wunsch.
     - cron: "17 5 * * *"
   workflow_dispatch:
     inputs:
