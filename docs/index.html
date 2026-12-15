@@ -267,7 +267,7 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
   <section class="block" id="bewegungen" data-page="uebersicht">
     <div class="wrap">
       <div class="block-head">
-        <div><h2>Größte Bewegungen</h2><p>Sortiert nach Wertänderung in Euro, Menge eingerechnet.</p></div>
+        <div><h2>Größte Bewegungen</h2><p>Sortiert nach Preisänderung je Karte in Euro.</p></div>
         <div class="seg" role="group" aria-label="Zeitraum" id="period">
           <button data-d="1" aria-pressed="false">1 Tag</button>
           <button data-d="7" aria-pressed="true">7 Tage</button>
@@ -545,9 +545,9 @@ function renderMovers() {
   const rows = CARDS.map(c => ({c, ch: change(c, period)})).filter(r => r.ch && Math.abs(r.ch.abs) >= 0.01);
   const item = ({c, ch}) => `<li tabindex="0" data-k="${esc(c.k)}">${cardImg(c, "small")}
       <div><div class="nm">${esc(c.n)}</div><div class="sub">${ownerChips(c)}${label(c)}${c.q > 1 ? `, ${c.q}×` : ""}</div></div>
-      <div class="chg"><b class="${sign(ch.abs)}">${arrow(ch.abs)} ${eur(Math.abs(ch.abs * c.q))}</b><span class="muted">${eur(ch.from)} → ${eur(c.p)} (${pct(ch.pct)})</span></div></li>`;
-  const up = rows.filter(r => r.ch.abs > 0).sort((a, b) => b.ch.abs * b.c.q - a.ch.abs * a.c.q).slice(0, 8);
-  const down = rows.filter(r => r.ch.abs < 0).sort((a, b) => a.ch.abs * a.c.q - b.ch.abs * b.c.q).slice(0, 8);
+      <div class="chg"><b class="${sign(ch.abs)}">${arrow(ch.abs)} ${eur(Math.abs(ch.abs))}</b><span class="muted">${eur(ch.from)} → ${eur(c.p)} (${pct(ch.pct)})</span></div></li>`;
+  const up = rows.filter(r => r.ch.abs > 0).sort((a, b) => b.ch.abs - a.ch.abs).slice(0, 8);
+  const down = rows.filter(r => r.ch.abs < 0).sort((a, b) => a.ch.abs - b.ch.abs).slice(0, 8);
   const none = D.dates.length < 2
     ? `<li class="empty" style="display:block;cursor:default">Noch zu wenig Verlauf. Ab morgen stehen hier die ersten Bewegungen.</li>`
     : `<li class="empty" style="display:block;cursor:default">In diesem Zeitraum keine Veränderung.</li>`;
