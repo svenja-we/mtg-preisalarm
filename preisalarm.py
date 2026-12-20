@@ -19,6 +19,7 @@ import statistics
 import sys
 import time
 import tomllib
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,6 +35,7 @@ SCRYFALL_COLLECTION_URL = "https://api.scryfall.com/cards/collection"
 DECK_LIST_URL = "https://archidekt.com/api/decks/v3/?ownerUsername={user}&ownerexact=true&page={page}"
 DECK_URL = "https://archidekt.com/api/decks/{did}/"
 FOLDER_URL = "https://archidekt.com/api/decks/folders/{fid}/"
+EDHREC_URL = "https://json.edhrec.com/pages/commanders/{slug}.json"
 SCRYFALL_PRINTS_URL = "https://api.scryfall.com/cards/search?q=oracleid%3A{oid}&unique=prints"
 PRICE_GUIDE_URL = "https://downloads.s3.cardmarket.com/productCatalog/priceGuide/price_guide_1.json"
 
@@ -287,9 +289,12 @@ def main_board(deck: dict) -> list[dict]:
         card = e.get("card") or {}
         if e.get("deletedAt") or not card.get("uid") or (cats and cats[0].lower() in excluded):
             continue
-        out.append({"scryfall_id": card["uid"], "finish": finish_of(e),
-                    "name": (card.get("oracleCard") or {}).get("name", "?"),
-                    "quantity": int(e.get("quantity") or 1)})
+        row = {"scryfall_id": card["uid"], "finish": finish_of(e),
+               "name": (card.get("oracleCard") or {}).get("name", "?"),
+               "quantity": int(e.get("quantity") or 1)}
+        if any(c.lower() == "commander" for c in cats):
+            row["cmd"] = True
+        out.append(row)
     return out
 
 
@@ -355,6 +360,102 @@ def load_decks(owner: dict, meta: dict, cfg: dict, warnings: list[str],
         warnings.append(f"{owner['name']}: Decks nicht lesbar ({e}) – nutze den gespeicherten Stand.")
         log("  " + warnings[-1])
         return load_json(name, [])
+
+
+# --------------------------------------------------------------------------- 2c. Kartenvorschläge (EDHREC)
+
+EDHREC_CURATED = {"New Cards", "Top Cards", "High Lift Cards", "High Synergy Cards"}
+
+
+def edhrec_slug(names: list[str]) -> str:
+    """Adresse der EDHREC-Seite: Namen klein, ohne Sonderzeichen, Partner alphabetisch hintereinander."""
+    parts = []
+    for n in names:
+        n = unicodedata.normalize("NFKD", n.split("//")[0]).encode("ascii", "ignore").decode().lower()
+        parts.append("-".join(re.sub(r"[^a-z0-9 -]", "", n).split()))
+    return "-".join(sorted(parts))
+
+
+def deck_commanders(deck: dict) -> list[str]:
+    return [c["name"] for c in deck["cards"] if c.get("cmd")]
+
+
+def parse_edhrec(raw: bytes, limit: int = 150) -> dict:
+    """{decks, cards: [{id (Scryfall), n, inc (Anteil der Decks), syn (Synergie), cat}]}, beliebteste zuerst."""
+    body = json.loads(raw)
+    lists = body.get("container", {}).get("json_dict", {}).get("cardlists") or []
+    curated = {"newcards", "topcards", "highliftcards", "highsynergycards"}
+    cards: dict[str, dict] = {}
+    for lst in sorted(lists, key=lambda x: x.get("tag") in curated):  # Typ-Listen zuerst, damit "cat" der Kartentyp ist
+        for v in lst.get("cardviews") or []:
+            pot = v.get("potential_decks") or 0
+            if v.get("id") and pot and v["id"] not in cards:
+                cards[v["id"]] = {"id": v["id"], "n": v.get("name", "?"), "cat": lst.get("header", ""),
+                                  "inc": round((v.get("num_decks") or 0) / pot, 3),
+                                  "syn": round(v.get("synergy") or 0, 3)}
+    top = sorted(cards.values(), key=lambda c: -c["inc"])[:limit]
+    return {"decks": max((v.get("potential_decks") or 0
+                          for lst in lists for v in lst.get("cardviews") or []), default=0), "cards": top}
+
+
+def update_edhrec(slugs: set[str], cache: dict, today: str, warnings: list[str],
+                  http=http_request, sleep=time.sleep, recheck_days: int = 7) -> dict:
+    """cache[slug] = {"checked": Datum, "decks": n, "cards": [...]}; höchstens einmal pro Woche je Commander."""
+    today_d = dt.date.fromisoformat(today)
+    todo = sorted(s for s in slugs if s not in cache
+                  or (today_d - dt.date.fromisoformat(cache[s]["checked"])).days >= recheck_days)
+    if todo:
+        log(f"  EDHREC: {len(todo)} Commander abfragen")
+    failed = []
+    for slug in todo:
+        try:
+            cache[slug] = {"checked": today, **parse_edhrec(http(EDHREC_URL.format(slug=slug)))}
+        except FetchError as e:
+            if "HTTP 404" in str(e):   # Commander nicht auf EDHREC: stillschweigend, in einer Woche erneut
+                cache[slug] = {"checked": today, "decks": 0, "cards": []}
+            else:
+                failed.append(slug)
+        except json.JSONDecodeError:
+            failed.append(slug)
+        sleep(1.0)
+    if failed:
+        warnings.append(f"EDHREC: keine Vorschläge für {len(failed)} Commander ({', '.join(failed[:3])}"
+                        f"{' …' if len(failed) > 3 else ''}).")
+    return cache
+
+
+def suggestions(decks: list[dict], collection: list[dict], mapping: dict, edhrec: dict,
+                per_deck: int = 100) -> dict[int, list[dict]]:
+    """Je Deck mit Commander: beliebte EDHREC-Karten, die noch nicht im Deck stehen.
+    "src" sagt, woher du die Karte schon hast (Sammlung / anderes Besitze-Deck), sonst None."""
+    in_collection = count_by_oracle(collection, mapping)
+    deck_names: dict[str, list[str]] = {}
+    for d in decks:
+        if d["kind"] == "owned":
+            for oid in count_by_oracle(d["cards"], mapping):
+                deck_names.setdefault(oid, []).append(d["name"])
+    out = {}
+    for d in decks:
+        names = deck_commanders(d)
+        entry = edhrec.get(edhrec_slug(names)) if names else None
+        if not entry:
+            continue
+        in_deck = set(count_by_oracle(d["cards"], mapping))
+        rows = []
+        for c in entry["cards"]:
+            m = mapping.get(c["id"]) or {}
+            oid = m.get("oracle_id")
+            if not oid or oid in in_deck or m.get("basic"):
+                continue
+            others = [n for n in deck_names.get(oid, []) if n != d["name"]]
+            src = "Sammlung" if in_collection.get(oid) else ", ".join(others) if others else None
+            cat = m.get("type", "") if c["cat"] in EDHREC_CURATED else c["cat"]   # "Top Cards" sagt nichts über die Karte
+            rows.append({"oracle_id": oid, "name": m.get("name") or c["n"], "inc": c["inc"], "syn": c["syn"],
+                         "cat": cat, "img": m.get("img"), "src": src})
+            if len(rows) >= per_deck:
+                break
+        out[d["id"]] = {"commander": names, "decks": entry["decks"], "cards": rows}
+    return out
 
 
 def count_by_oracle(cards: list[dict], mapping: dict) -> dict[str, int]:
@@ -454,13 +555,16 @@ def fetch_prints(oracle_id: str, http=http_request, sleep=time.sleep) -> list[di
 
 
 def update_prints(oracle_ids: set[str], prints: dict, today: str, warnings: list[str],
-                  http=http_request, sleep=time.sleep, recheck_days: int = 30) -> dict:
+                  http=http_request, sleep=time.sleep, recheck_days: int = 30, limit: int | None = None) -> dict:
     """prints[oracle_id] = {"checked": Datum, "prints": [...]}"""
     today_d = dt.date.fromisoformat(today)
     todo = sorted(o for o in oracle_ids if o not in prints
                   or (today_d - dt.date.fromisoformat(prints[o]["checked"])).days >= recheck_days)
-    if todo:
-        log(f"  Scryfall: Drucke für {len(todo)} fehlende Karten suchen")
+    if limit is not None and len(todo) > limit:
+        log(f"  Scryfall: {len(todo)} Karten offen, heute {limit} davon (der Rest kommt an den nächsten Tagen)")
+        todo = todo[:limit]
+    elif todo:
+        log(f"  Scryfall: Drucke für {len(todo)} Karten suchen")
     failed = 0
     for oid in todo:
         try:
@@ -753,10 +857,20 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
             decks[o["slug"]] = load_decks(o, meta, cfg, warnings, http=http, sleep=sleep)
     save_json("collection_meta.json", meta, pretty=True)
 
+    # 1c. Kartenvorschläge von EDHREC für Decks mit Commander (höchstens einmal pro Woche je Commander)
+    edhrec: dict = {}
+    if cfg.get("decks") and (cfg.get("suggestions") or {}).get("enabled", True):
+        slugs = {edhrec_slug(deck_commanders(d)) for ds in decks.values() for d in ds if deck_commanders(d)}
+        cache = load_json("edhrec.json", {})
+        edhrec = update_edhrec(slugs, {k: v for k, v in cache.items() if k in slugs}, today, warnings,
+                               http=http, sleep=sleep)
+        save_json("edhrec.json", edhrec)
+
     # 2. Zuordnung (einmal für alle Sammlungen)
     log("2/5 Cardmarket-IDs über Scryfall zuordnen …")
     everything = [e for coll in collections.values() for e in coll]
     everything += [c for ds in decks.values() for d in ds for c in d["cards"]]
+    everything += [{"scryfall_id": c["id"]} for e in edhrec.values() for c in e["cards"]]
     mapping = update_mapping(everything, load_json("scryfall_map.json", {}), today, http=http, sleep=sleep)
     save_json("scryfall_map.json", mapping)
     wishlist = {slug: missing_cards(ds, collections.get(slug, []), mapping) for slug, ds in decks.items()}
@@ -764,12 +878,18 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
     prints = load_json("prints_map.json", {})
     if missing_ids:
         prints = update_prints(missing_ids, prints, today, warnings, http=http, sleep=sleep)
+    suggest = {slug: suggestions(ds, collections.get(slug, []), mapping, edhrec) for slug, ds in decks.items()}
+    sugg_ids = {c["oracle_id"] for per in suggest.values() for e in per.values() for c in e["cards"]
+                if not c["src"]}
+    if sugg_ids - missing_ids:
+        prints = update_prints(sugg_ids - missing_ids, prints, today, warnings, http=http, sleep=sleep, limit=400)
+    if missing_ids or sugg_ids:
         save_json("prints_map.json", prints)
 
     # 3. Preis-Guide
     log("3/5 Cardmarket-Preis-Guide laden …")
     wanted_ids = {m["cm"] for m in mapping.values() if m.get("cm")}
-    wanted_ids |= {p["cm"] for o in missing_ids for p in (prints.get(o) or {}).get("prints", [])}
+    wanted_ids |= {p["cm"] for o in missing_ids | sugg_ids for p in (prints.get(o) or {}).get("prints", [])}
     guide, created = parse_price_guide(http(PRICE_GUIDE_URL, headers={"Accept": "*/*"}), wanted_ids)
     log(f"  Preis-Guide vom {created}: {len(guide)} deiner Produkte gefunden")
 
@@ -797,6 +917,7 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
     state = load_json("alert_state.json", {})
     alerts = find_alerts(cards, history, state, today, cfg)
     offers = {o: cheapest_print((prints.get(o) or {}).get("prints", []), guide) for o in missing_ids}
+    sugg_offers = {o: cheapest_print((prints.get(o) or {}).get("prints", []), guide) for o in sugg_ids}
     wish_prices = {f"w:{o}": best["price"] for o, best in offers.items() if best}
     wish_alerts = (find_wish_alerts(wishlist, offers, history, state, today, cfg)
                    if cfg.get("wish_alarm") else [])
@@ -856,7 +977,8 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
                     owned_data(decks, mapping, guide) if cfg.get("decks") else None,
                     sell_data(cards, decks, mapping, cfg["sell"]["min_price_eur"])
                     if cfg.get("decks") and cfg.get("sell") else None,
-                    deck_bound(cards, decks, mapping) if cfg.get("decks") else None)
+                    deck_bound(cards, decks, mapping) if cfg.get("decks") else None,
+                    suggest_data(suggest, sugg_offers) if edhrec else None)
     return 0
 
 
@@ -877,6 +999,22 @@ def wishlist_data(wishlist: dict, offers: dict, history: dict) -> dict:
                     for c in sorted(d["present"], key=lambda c: c["name"])]
             out[slug].append({"id": d["id"], "name": d["name"], "img": d["img"], "size": d["size"],
                               "cards": rows, "have": have})
+    return out
+
+
+def suggest_data(suggest: dict, offers: dict) -> dict:
+    """{Sammlung: {Deck-ID: {cmd, n, cards}}} für die Seite; Preis nur für Karten, die du noch nicht hast."""
+    out = {}
+    for slug, per in suggest.items():
+        out[slug] = {}
+        for did, e in per.items():
+            rows = []
+            for c in e["cards"]:
+                best = offers.get(c["oracle_id"]) or {}
+                rows.append({"n": c["name"], "img": c["img"] or best.get("img"), "inc": c["inc"], "syn": c["syn"],
+                             "cat": c["cat"], "src": c["src"], "p": best.get("price"), "s": best.get("s"),
+                             "u": best.get("u")})
+            out[slug][str(did)] = {"cmd": e["commander"], "n": e["decks"], "cards": rows}
     return out
 
 
@@ -967,7 +1105,7 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
                     guide_created: str | None, missing: int, owners: list[dict], meta: dict,
                     wishlist: dict | None = None, trades: list | None = None,
                     owned: dict | None = None, sell: list | None = None,
-                    bound: dict | None = None) -> None:
+                    bound: dict | None = None, suggest: dict | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -1017,6 +1155,7 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
         "owned": owned,
         "sell": sell,
         "wish_alerts": load_json("wish_alerts_log.json", [])[-50:],
+        "suggest": suggest,
     }
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),

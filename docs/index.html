@@ -174,6 +174,8 @@ svg.line .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 .wish-deck .progress span { display: block; height: 100%; background: var(--up); }
 .wish-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin: 28px 0 16px; }
 .wish-head h3 { margin: 0; }
+.sug-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.sug-bar p { margin: 0; font-size: .85rem; }
 a.tile { text-decoration: none; color: inherit; }
 div.tile { cursor: default; }
 .tile .src { font-size: .82rem; color: var(--up); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -286,7 +288,8 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
       <div class="block-head"><div><h2>Meine Decks</h2><p>Die Decks aus dem Ordner „Besitze“, bewertet mit dem Preis der eingetragenen Drucke.</p></div></div>
       <div id="own-body">
         <div class="wish-decks" id="own-decks"></div>
-        <div class="wish-head"><h3 id="own-title"></h3></div>
+        <div class="wish-head"><h3 id="own-title"></h3><div class="seg" role="group" aria-label="Ansicht" id="own-view" hidden></div></div>
+        <div class="sug-bar" id="own-sug" hidden></div>
         <div class="grid" id="own-cards"></div>
       </div>
       <p class="empty" id="own-empty" hidden>Noch kein Deck im Ordner „Besitze“.</p>
@@ -304,6 +307,7 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
         <div class="wish-decks" id="wish-decks"></div>
         <div class="wish-head"><h3 id="wish-title"></h3>
           <div class="seg" role="group" aria-label="Karten filtern" id="wish-filter"></div></div>
+        <div class="sug-bar" id="wish-sug" hidden></div>
         <div class="grid" id="wish-cards"></div>
         <h3 style="margin-top:34px">Günstiger geworden</h3>
         <div id="wish-alerts" style="overflow-x:auto"></div>
@@ -582,6 +586,34 @@ let wishCards = [], wishDecks = [], wishSel = null, wishFilter = "missing";
 const cost = cards => cards.reduce((s, c) => s + (c.p || 0) * c.q, 0);
 const count = cards => cards.reduce((s, c) => s + c.q, 0);
 const deckKey = d => `${d.owner}:${d.id}`;
+/* Kartenvorschläge (EDHREC) */
+let sugFilter = "all", sugSort = "inc";
+const sugOf = d => ((D.suggest || {})[d.owner] || {})[String(d.id)];
+function sugBar(el, s) {
+  const have = s.cards.filter(c => c.src).length;
+  const btn = (attr, cur, list) => `<div class="seg" role="group">${list.map(([v, t]) =>
+    `<button ${attr}="${v}" aria-pressed="${v === cur}">${t}</button>`).join("")}</div>`;
+  el.innerHTML = btn("data-sf", sugFilter, [["all", `Alle (${s.cards.length})`], ["have", `Schon vorhanden (${have})`],
+      ["buy", `Fehlen (${s.cards.length - have})`]])
+    + btn("data-ss", sugSort, [["inc", "Beliebtheit"], ["syn", "Synergie"]])
+    + `<p class="muted">Beliebt bei ${esc(s.n.toLocaleString("de-DE"))} Decks mit ${esc(s.cmd.join(" & "))} auf EDHREC. Die Prozentzahl auf der Karte ist der Anteil dieser Decks.</p>`;
+  el.hidden = false;
+}
+const CAT_DE = {Creatures: "Kreaturen", Creature: "Kreatur", Instants: "Spontanzauber", Instant: "Spontanzauber",
+  Sorceries: "Hexereien", Sorcery: "Hexerei", "Utility Artifacts": "Nutz-Artefakte", "Mana Artifacts": "Mana-Artefakte",
+  Artifact: "Artefakt", Enchantments: "Verzauberungen", Enchantment: "Verzauberung", Planeswalkers: "Planeswalker",
+  Planeswalker: "Planeswalker", "Utility Lands": "Nutz-Länder", Lands: "Länder", Land: "Land", Battle: "Battle", Battles: "Battles"};
+function sugTiles(s) {
+  const rows = s.cards.filter(c => sugFilter === "all" || (sugFilter === "have") === !!c.src)
+    .sort((a, b) => b[sugSort] - a[sugSort]);
+  return rows.map(c => {
+    const img = `<div class="img">${cardImg(c, "normal")}<span class="qty">${Math.round(c.inc * 100)}%</span></div>`;
+    const nm = `<div class="nm">${esc(c.n)}</div><div class="nm">${esc(CAT_DE[c.cat] || c.cat)}${c.syn >= 0.05 ? ` · Synergie +${Math.round(c.syn * 100)}%` : ""}</div>`;
+    if (c.src) return `<div class="tile">${img}<div class="src">✓ ${esc(c.src)}</div>${nm}</div>`;
+    const body = `${img}<div class="meta"><b>${c.p == null ? "Preis folgt" : eur(c.p)}</b><span class="muted">${esc(c.s || "")}</span></div>${nm}`;
+    return c.u ? `<a class="tile" href="${esc(cmLink(c.u))}" target="_blank" rel="noopener noreferrer">${body}</a>` : `<div class="tile">${body}</div>`;
+  }).join("") || `<p class="empty">Keine Vorschläge in dieser Auswahl.</p>`;
+}
 function wishTile(c, missing) {
   const img = `<div class="img">${cardImg(c, "normal")}${c.q > 1 ? `<span class="qty">${c.q}×</span>` : ""}</div>`;
   if (!missing) return `<div class="tile">${img}<div class="src">✓ ${esc(c.src)}</div><div class="nm">${esc(c.n)}</div></div>`;
@@ -600,11 +632,15 @@ function renderWishDeck() {
         <span class="muted">${own} von ${x.size} Karten vorhanden</span><span>${wishDelta(x.cards)}</span></span></button>`;
   }).join("");
   $("#wish-title").innerHTML = `${esc(d.name)} <a class="muted" href="https://archidekt.com/decks/${d.id}" target="_blank" rel="noopener">auf Archidekt</a>`;
+  const sg = sugOf(d), wf = wishFilter === "sugg" && !sg ? "missing" : wishFilter;
   const opts = [["missing", `Fehlt (${count(d.cards)})`], ["have", `Vorhanden (${count(d.have)})`], ["all", "Alle"]];
-  $("#wish-filter").innerHTML = opts.map(([v, t]) => `<button data-wf="${v}" aria-pressed="${v === wishFilter}">${t}</button>`).join("");
-  const tiles = (wishFilter !== "have" ? d.cards.map(c => wishTile(c, true)) : [])
-    .concat(wishFilter !== "missing" ? d.have.map(c => wishTile(c, false)) : []);
-  $("#wish-cards").innerHTML = tiles.join("") || `<p class="empty">${wishFilter === "missing" ? "Dir fehlt keine Karte aus diesem Deck." : "Noch keine Karte aus diesem Deck vorhanden."}</p>`;
+  if (sg) opts.push(["sugg", "Vorschläge"]);
+  $("#wish-filter").innerHTML = opts.map(([v, t]) => `<button data-wf="${v}" aria-pressed="${v === wf}">${t}</button>`).join("");
+  $("#wish-sug").hidden = wf !== "sugg";
+  if (wf === "sugg") { sugBar($("#wish-sug"), sg); $("#wish-cards").innerHTML = sugTiles(sg); return; }
+  const tiles = (wf !== "have" ? d.cards.map(c => wishTile(c, true)) : [])
+    .concat(wf !== "missing" ? d.have.map(c => wishTile(c, false)) : []);
+  $("#wish-cards").innerHTML = tiles.join("") || `<p class="empty">${wf === "missing" ? "Dir fehlt keine Karte aus diesem Deck." : "Noch keine Karte aus diesem Deck vorhanden."}</p>`;
 }
 function renderWishlist() {
   $("#wunsch").hidden = !D.wishlist;
@@ -630,7 +666,7 @@ $("#wunsch").addEventListener("click", e => {
 });
 
 /* ---------- Meine Decks ---------- */
-let ownSel = null;
+let ownSel = null, ownView = "deck";
 function renderOwned() {
   $("#besitz").hidden = !D.owned;
   if (!D.owned) return;
@@ -646,6 +682,12 @@ function renderOwned() {
       <span class="body">${multi() && !OWNER ? `<span><span class="own">${esc(ownerName(x.owner))}</span></span>` : ""}<b>${esc(x.name)}</b>
         <span class="muted">${count(x.cards)} Karten · ${eur(cost(x.cards))}</span></span></button>`).join("");
   $("#own-title").innerHTML = `${esc(d.name)} <a class="muted" href="https://archidekt.com/decks/${d.id}" target="_blank" rel="noopener">auf Archidekt</a>`;
+  const sg = sugOf(d), ov = ownView === "sugg" && !sg ? "deck" : ownView;
+  $("#own-view").hidden = !sg;
+  $("#own-view").innerHTML = sg ? [["deck", "Karten"], ["sugg", "Vorschläge"]].map(([v, t]) =>
+    `<button data-ov="${v}" aria-pressed="${v === ov}">${t}</button>`).join("") : "";
+  $("#own-sug").hidden = ov !== "sugg";
+  if (ov === "sugg") { sugBar($("#own-sug"), sg); $("#own-cards").innerHTML = sugTiles(sg); return; }
   $("#own-cards").innerHTML = d.cards.map(c => {
     const body = `<div class="img">${cardImg(c, "normal")}${c.q > 1 ? `<span class="qty">${c.q}×</span>` : ""}</div>
       <div class="meta"><b>${eur(c.p)}</b><span class="muted">${esc(c.s || "")}${c.f ? " Foil" : ""}</span></div><div class="nm">${esc(c.n)}</div>`;
@@ -653,8 +695,18 @@ function renderOwned() {
   }).join("");
 }
 $("#besitz").addEventListener("click", e => {
-  const deck = e.target.closest("[data-own]");
-  if (deck) { ownSel = deck.dataset.own; renderOwned(); }
+  const deck = e.target.closest("[data-own]"), view = e.target.closest("[data-ov]");
+  if (deck) ownSel = deck.dataset.own;
+  if (view) ownView = view.dataset.ov;
+  if (deck || view) renderOwned();
+});
+document.addEventListener("click", e => {
+  const f = e.target.closest("[data-sf]"), o = e.target.closest("[data-ss]");
+  if (!f && !o) return;
+  if (f) sugFilter = f.dataset.sf;
+  if (o) sugSort = o.dataset.ss;
+  if (!$("#wunsch").hidden && wishDecks.length) renderWishDeck();
+  renderOwned();
 });
 
 /* ---------- Tauschbörse ---------- */

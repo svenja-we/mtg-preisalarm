@@ -40,6 +40,10 @@ max_cards_in_message = 10
 min_decrease_percent = 20
 min_decrease_eur = 1.0
 
+# Kartenvorschläge für Decks mit Commander (Daten von EDHREC, einmal pro Woche je Commander)
+[suggestions]
+enabled = true
+
 # Reiter „Verkaufen“: Karten ab diesem Wert, die in keinem Deck gebraucht werden
 [sell]
 min_price_eur = 10.0

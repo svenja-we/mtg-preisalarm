@@ -4,6 +4,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -63,6 +64,17 @@ class FakeNet:
         self.decks_down = False
 
     def http(self, url, data=None, headers=None, **_):
+        if "edhrec.com" in url:
+            self.edhrec_calls = getattr(self, "edhrec_calls", []) + [url]
+            if "test-commander" not in url:
+                raise pa.FetchError("HTTP 404 bei " + url)
+            card = lambda i, n, num, syn=0.0: {"id": i, "name": n, "num_decks": num, "potential_decks": 100,
+                                               "synergy": syn}
+            return json.dumps({"container": {"json_dict": {"cardlists": [
+                {"header": "Top Cards", "tag": "topcards", "cardviews": [card("sid-maybe", "Mana Crypt", 80)]},
+                {"header": "Artifacts", "tag": "artifacts", "cardviews": [
+                    card("sid-maybe", "Mana Crypt", 80), card("sid-sol", "Sol Ring", 95, 0.2),
+                    card("sid-owned", "Arcane Signet", 90), card("sid-island", "Island", 99)]}]}}}).encode()
         if "/api/decks/" in url:
             if self.decks_down:
                 raise pa.FetchError("HTTP 500")
@@ -175,6 +187,44 @@ class Test(unittest.TestCase):
         self.assertEqual(self.day("2026-12-03", {**guide, 2002: (500.0, None), 2001: (500.0, None)}), [])
         site = json.loads((pa.DOCS / "data.json").read_text())
         self.assertNotIn("Mana Crypt", [c["n"] for c in site["cards"]])
+
+    def test_edhrec_helpers(self):
+        self.assertEqual(pa.edhrec_slug(["Galadriel, Light of Valinor"]), "galadriel-light-of-valinor")
+        self.assertEqual(pa.edhrec_slug(["Zimone, Quandrix Prodigy // Zimone"]), "zimone-quandrix-prodigy")
+        self.assertEqual(pa.edhrec_slug(["Tymna the Weaver", "Thrasios, Triton Hero"]),
+                         "thrasios-triton-hero-tymna-the-weaver")
+        self.assertEqual(pa.edhrec_slug(["Éowyn, Shieldmaiden"]), "eowyn-shieldmaiden")
+
+    def test_suggestions_from_edhrec(self):
+        commander = (4, "Cmd Deck", 10, [("sid-cmdr", "Test Commander", 1, "Commander"),
+                                         ("sid-owned", "Arcane Signet", 1, "Ramp")])
+        with mock.patch.object(sys.modules[__name__], "DECKS", DECKS + [commander]), \
+                mock.patch.dict(ORACLE, {"sid-cmdr": "o-cmdr"}):
+            self.with_decks()
+            guide = {1002: (2.0, 5.0), 1003: (0.2, 1.0), 2001: (90.0, None), 2002: (70.0, None)}
+            self.day("2026-12-01", guide)
+            site = json.loads((pa.DOCS / "data.json").read_text())
+            [(deck_id, sug)] = site["suggest"]["ich"].items()
+            self.assertEqual(deck_id, "4")
+            self.assertEqual(sug["cmd"], ["Test Commander"])
+            rows = {c["n"]: c for c in sug["cards"]}
+            # Arcane Signet steckt im Deck, Island ist ein Standardland: beide fehlen in den Vorschlägen
+            self.assertEqual(set(rows), {"sid-maybe", "sid-sol"})   # FakeNet nennt Karten wie ihre ID
+            self.assertEqual((rows["sid-sol"]["src"], rows["sid-sol"]["inc"], rows["sid-sol"]["cat"]),
+                             ("Sammlung", 0.95, "Artifacts"))
+            self.assertEqual((rows["sid-maybe"]["src"], rows["sid-maybe"]["p"], rows["sid-maybe"]["inc"]),
+                             (None, 70.0, 0.8))
+            # Zweiter Lauf am nächsten Tag: EDHREC kommt aus dem Zwischenspeicher
+            calls = len(self.net.edhrec_calls)
+            self.day("2026-12-02", guide)
+            self.assertEqual(len(self.net.edhrec_calls), calls)
+            self.day("2026-12-09", guide)
+            self.assertEqual(len(self.net.edhrec_calls), calls + 1)
+
+    def test_edhrec_unknown_commander_is_silent(self):
+        warnings = []
+        cache = pa.update_edhrec({"nope"}, {}, "2026-12-01", warnings, http=FakeNet().http, sleep=lambda s: None)
+        self.assertEqual((cache["nope"]["cards"], warnings), ([], []))
 
     def test_wish_alarm_when_missing_card_gets_cheaper(self):
         self.with_decks()

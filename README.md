@@ -77,6 +77,19 @@ Die Übersichtsseite zeigt außerdem je Wunsch-Deck die fehlenden Karten, ihre K
 - Jedes Wunsch-Deck wird für sich gerechnet. Brauchen zwei dieselbe Karte, zählt sie zweimal.
 - Die Decks werden bei jedem Lauf neu gelesen, die Sammlung weiterhin nur auf Wunsch.
 
+## Kartenvorschläge (EDHREC)
+
+Für jedes Deck mit Commander (Karte in der Archidekt-Kategorie „Commander“) in „Besitze“ und „Wunsch“ zeigt die Seite
+Vorschläge: beliebte Karten dieses Commanders auf EDHREC, die noch nicht im Deck stehen. Bei Wunsch-Decks unter
+„Vorschläge“ im Kartenfilter, bei Meine Decks über den Schalter „Vorschläge“.
+
+- Jede Karte zeigt, ob du sie schon hast (Sammlung oder anderes Besitze-Deck) oder was die günstigste Version kostet.
+- Filter: Alle / Schon vorhanden / Fehlen, Sortierung nach Beliebtheit oder Synergie.
+- Die Daten kommen aus den öffentlichen JSON-Dateien von EDHREC (keine offizielle Schnittstelle). Pro Commander
+  gibt es höchstens eine Abfrage pro Woche (`data/edhrec.json`). Ändert EDHREC das Format, fehlen nur die Vorschläge.
+- Preise für neue Vorschläge werden schrittweise geholt (höchstens 400 Karten pro Lauf), bis dahin steht „Preis folgt“.
+- Ausschalten: in `config.toml` unter `[suggestions]` `enabled = false`.
+
 ## Preisalarm für Wunschkarten
 
 Wird eine fehlende Karte aus einem Wunsch-Deck deutlich günstiger (Standard: mindestens 20 % **und** 1 €
