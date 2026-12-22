@@ -175,6 +175,8 @@ svg.line .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 .wish-head { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; margin: 28px 0 16px; }
 .wish-head h3 { margin: 0; }
 .sug-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.export { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
+.export select, .export button { font: inherit; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
 .sug-bar p { margin: 0; font-size: .85rem; }
 a.tile { text-decoration: none; color: inherit; }
 div.tile { cursor: default; }
@@ -307,6 +309,12 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
         <div class="wish-decks" id="wish-decks"></div>
         <div class="wish-head"><h3 id="wish-title"></h3>
           <div class="seg" role="group" aria-label="Karten filtern" id="wish-filter"></div></div>
+        <div class="export" id="wish-export">
+          <span class="muted">Fehlende Karten exportieren:</span>
+          <select id="x-scope" aria-label="Umfang"><option value="deck">Dieses Deck</option><option value="all">Alle Wunsch-Decks</option></select>
+          <button id="x-copy">Liste kopieren</button><button id="x-csv">CSV herunterladen</button>
+          <span class="muted" id="x-msg" aria-live="polite"></span>
+        </div>
         <div class="sug-bar" id="wish-sug" hidden></div>
         <div class="grid" id="wish-cards"></div>
         <h3 style="margin-top:34px">Günstiger geworden</h3>
@@ -663,6 +671,42 @@ $("#wunsch").addEventListener("click", e => {
   if (deck) wishSel = deck.dataset.deck;
   if (filter) wishFilter = filter.dataset.wf;
   if (deck || filter) renderWishDeck();
+});
+
+/* Export der fehlenden Karten: Liste "2 Kartenname" (passt zu Cardmarket-Wunschliste und Archidekt-Import) oder CSV */
+function exportRows() {
+  const decks = $("#x-scope").value === "all" ? wishDecks : wishDecks.filter(d => deckKey(d) === wishSel);
+  return decks.flatMap(d => d.cards.map(c => ({deck: d.name, owner: ownerName(d.owner), ...c})));
+}
+function exportText(rows) {
+  const sum = new Map();
+  rows.forEach(r => sum.set(r.n, (sum.get(r.n) || 0) + r.q));
+  return [...sum].map(([n, q]) => `${q} ${n}`).join("\n");
+}
+function exportCsv(rows) {
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const head = ["Deck", ...(multi() ? ["Sammlung"] : []), "Anzahl", "Karte", "Set", "Preis je Karte (EUR)", "Summe (EUR)", "Cardmarket"];
+  const lines = rows.map(r => [r.deck, ...(multi() ? [r.owner] : []), r.q, r.n, r.s || "",
+    r.p == null ? "" : r.p.toFixed(2).replace(".", ","), r.p == null ? "" : (r.p * r.q).toFixed(2).replace(".", ","),
+    r.u ? cmLink(r.u) : ""].map(q).join(";"));
+  return "\ufeff" + [head.map(q).join(";"), ...lines].join("\r\n");
+}
+$("#wish-export").addEventListener("click", async e => {
+  const copy = e.target.closest("#x-copy"), csv = e.target.closest("#x-csv");
+  if (!copy && !csv) return;
+  const rows = exportRows(), msg = $("#x-msg");
+  if (!rows.length) { msg.textContent = "Keine fehlenden Karten."; return; }
+  if (copy) {
+    try { await navigator.clipboard.writeText(exportText(rows)); msg.textContent = `${count(rows)} Karten kopiert.`; }
+    catch { msg.textContent = "Kopieren nicht möglich, bitte die CSV nutzen."; }
+  } else {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([exportCsv(rows)], {type: "text/csv;charset=utf-8"}));
+    a.download = `fehlende-karten-${D.generated}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    msg.textContent = `${count(rows)} Karten exportiert.`;
+  }
 });
 
 /* ---------- Meine Decks ---------- */
