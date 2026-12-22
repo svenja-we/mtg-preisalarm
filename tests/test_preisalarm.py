@@ -166,7 +166,7 @@ class Test(unittest.TestCase):
 
     def test_wishlist_missing_cards_and_cheapest_print(self):
         self.with_decks()
-        guide = {1002: (2.0, 5.0), 1003: (0.2, 1.0), 2001: (90.0, None), 2002: (70.0, None),
+        guide = {1001: (10.0, None), 1002: (2.0, 5.0), 1003: (0.2, 1.0), 2001: (90.0, None), 2002: (70.0, None),
                  2003: (1.0, None), 2004: (1.0, None)}
         self.day("2026-12-01", guide)
         self.day("2026-12-02", {**guide, 2002: (75.0, None)})
@@ -187,6 +187,10 @@ class Test(unittest.TestCase):
         self.assertEqual(self.day("2026-12-03", {**guide, 2002: (500.0, None), 2001: (500.0, None)}), [])
         site = json.loads((pa.DOCS / "data.json").read_text())
         self.assertNotIn("Mana Crypt", [c["n"] for c in site["cards"]])
+        # "Für Freunde": frei = nicht im Besitze-Deck und von keinem Wunsch-Deck gebraucht (hier Sol Ring + Rhystic Study)
+        free = {(k, o): q for k, o, q in site["free"]}
+        self.assertEqual(free[("1001:nonfoil", "ich")], 2)
+        self.assertNotIn(("1003:nonfoil", "ich"), free)     # alle 4 Elvish Mystic braucht das Wunsch-Deck
 
     def test_edhrec_helpers(self):
         self.assertEqual(pa.edhrec_slug(["Galadriel, Light of Valinor"]), "galadriel-light-of-valinor")

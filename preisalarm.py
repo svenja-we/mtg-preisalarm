@@ -978,7 +978,9 @@ def run(cfg: dict, today: str, http=http_request, sleep=time.sleep, refresh_coll
                     sell_data(cards, decks, mapping, cfg["sell"]["min_price_eur"])
                     if cfg.get("decks") and cfg.get("sell") else None,
                     deck_bound(cards, decks, mapping) if cfg.get("decks") else None,
-                    suggest_data(suggest, sugg_offers) if edhrec else None)
+                    suggest_data(suggest, sugg_offers) if edhrec else None,
+                    [[r["k"], r["o"], r["q"]] for r in sell_data(cards, decks, mapping, 0)]
+                    if cfg.get("decks") else None)
     return 0
 
 
@@ -1105,7 +1107,8 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
                     guide_created: str | None, missing: int, owners: list[dict], meta: dict,
                     wishlist: dict | None = None, trades: list | None = None,
                     owned: dict | None = None, sell: list | None = None,
-                    bound: dict | None = None, suggest: dict | None = None) -> None:
+                    bound: dict | None = None, suggest: dict | None = None,
+                    free: list | None = None) -> None:
     """Schreibt docs/data.json für die Übersichtsseite."""
     by_key: dict[str, dict] = {}
     for c in cards:
@@ -1156,6 +1159,7 @@ def build_site_data(cards: list[dict], mapping: dict, history: dict, today: str,
         "sell": sell,
         "wish_alerts": load_json("wish_alerts_log.json", [])[-50:],
         "suggest": suggest,
+        "free": free,
     }
     DOCS.mkdir(parents=True, exist_ok=True)
     (DOCS / "data.json").write_text(json.dumps(site, ensure_ascii=False, separators=(",", ":")),

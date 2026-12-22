@@ -177,6 +177,8 @@ svg.line .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
 .sug-bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
 .export { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 16px; }
 .export select, .export button { font: inherit; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+#fr-in { width: 100%; box-sizing: border-box; font: inherit; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); margin-bottom: 12px; }
+#fr-out table { margin-bottom: 22px; }
 .sug-bar p { margin: 0; font-size: .85rem; }
 a.tile { text-decoration: none; color: inherit; }
 div.tile { cursor: default; }
@@ -249,6 +251,7 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
   <a href="#wunschdecks" hidden>Wunsch-Decks</a>
   <a href="#tauschboerse" hidden>Tauschbörse</a>
   <a href="#verkaufen" hidden>Verkaufen</a>
+  <a href="#freunde" hidden>Für Freunde</a>
 </div></nav>
 
 <main>
@@ -329,6 +332,15 @@ main > section.block:first-of-type, .off-page + section.block { border-top: 0; }
       <div class="block-head"><div><h2>Tauschbörse</h2><p>Karten aus Wunsch-Decks, die jemand anderes übrig hat (in der Sammlung, aber in keinem Besitze-Deck). Der Preis ist der günstigste Kaufpreis, den du dir sparst.</p></div></div>
       <div class="filters"><select id="t-deck" aria-label="Deck"></select></div>
       <div id="trade-body"></div>
+    </div>
+  </section>
+
+  <section class="block" id="freunde" data-page="freunde" hidden>
+    <div class="wrap">
+      <div class="block-head"><div><h2>Für Freunde</h2><p>Füge die Kartenliste eines Freundes ein, zum Beispiel aus Archidekt über Export → Text, oder einfach eine Karte pro Zeile mit Anzahl davor („2 Sol Ring“). Du siehst, was du abgeben kannst, ohne dass es in einem Besitze-Deck steckt oder ein Wunsch-Deck es braucht. Die Liste bleibt in deinem Browser.</p></div></div>
+      <textarea id="fr-in" rows="8" spellcheck="false" aria-label="Kartenliste" placeholder="1 Sol Ring&#10;2 Arcane Signet&#10;1x Rhystic Study (pcy) 45 [Draw]"></textarea>
+      <div class="export"><button id="fr-clear">Leeren</button><button id="fr-copy" hidden>Abgebbare Karten kopieren</button><span class="muted" id="fr-msg" aria-live="polite"></span></div>
+      <div id="fr-out"></div>
     </div>
   </section>
 
@@ -809,6 +821,71 @@ function renderSell() {
 ["#v-sort", "#v-min"].forEach(id => $(id).addEventListener("input", () => { sellShown = 48; renderSell(); }));
 $("#sell-more").addEventListener("click", () => { sellShown += 48; renderSell(); });
 
+/* ---------- Für Freunde ---------- */
+let frGive = "";
+function parseWanted(text) {
+  const want = new Map();
+  for (const raw of text.split(/\r?\n/)) {
+    const m = raw.trim().match(/^(?:(\d+)\s*x?\s+)?(.+)$/i);
+    if (!m) continue;
+    const shown = m[2].replace(/\s+[(\[*].*$/, "").split(" // ")[0].trim(), name = shown.toLowerCase();
+    if (!name || (!m[1] && /^(sideboard|maybeboard|mainboard|main|commander|companion|deck|kommandant|sideboard:?)$/.test(name))) continue;
+    const w = want.get(name) || {shown, need: 0};
+    w.need += +m[1] || 1;
+    want.set(name, w);
+  }
+  return want;
+}
+function renderFriends() {
+  $("#freunde").hidden = !D.free;
+  if (!D.free) return;
+  const free = new Map();
+  D.free.forEach(([k, o, q]) => { (free.get(k) || free.set(k, {}).get(k))[o] = q; });
+  const byName = new Map();
+  D.cards.forEach(c => [c.n.toLowerCase(), c.n.split(" // ")[0].toLowerCase()].forEach(n => {
+    if (!(byName.get(n) || []).includes(c)) byName.set(n, [...(byName.get(n) || []), c]);
+  }));
+  const give = [], bound = [], none = [];
+  for (const [name, {shown: asked, need}] of parseWanted($("#fr-in").value)) {
+    const rows = byName.get(name) || [];
+    let owned = 0, cand = [];
+    rows.forEach(r => Object.keys(r.o).filter(o => !OWNER || o === OWNER).forEach(o => {
+      owned += r.o[o];
+      const f = (free.get(r.k) || {})[o] || 0;
+      if (f) cand.push({r, o, f});
+    }));
+    cand.sort((a, b) => a.r.p - b.r.p);
+    let rest = need;
+    const parts = [];
+    for (const c of cand) { const t = Math.min(rest, c.f); if (t) { parts.push({...c, t}); rest -= t; } }
+    const shown = (rows[0] || {}).n || asked;
+    if (parts.length) give.push({n: shown, need, got: need - rest, parts});
+    if (rest && owned) bound.push({n: shown, rest, owned});
+    if (!owned) none.push(`${need > 1 ? need + "× " : ""}${asked}`);
+  }
+  const got = count(give.map(g => ({q: g.got}))), value = give.reduce((s, g) => s + g.parts.reduce((t, p) => t + p.r.p * p.t, 0), 0);
+  frGive = give.map(g => `${g.got} ${g.n}`).join("\n");
+  $("#fr-copy").hidden = !give.length;
+  $("#fr-msg").textContent = "";
+  if (!$("#fr-in").value.trim()) { $("#fr-out").innerHTML = ""; return; }
+  const who = p => `${multi() && !OWNER ? esc(ownerName(p.o)) + ": " : ""}${p.t}× ${esc(p.r.s)}${p.r.f ? " Foil" : ""}`;
+  $("#fr-out").innerHTML = `<p><b>${got}</b> Karten kannst du abgeben, Wert ${eur(value)}.</p>`
+    + (give.length ? `<table><thead><tr><th>Karte</th><th class="num">gewünscht</th><th class="num">abgebbar</th><th>Von</th><th class="num">Wert</th></tr></thead><tbody>${
+        give.map(g => `<tr><td>${esc(g.n)}</td><td class="num">${g.need}</td><td class="num">${g.got}</td>
+          <td class="muted">${g.parts.map(who).join(", ")}</td><td class="num">${eur(g.parts.reduce((t, p) => t + p.r.p * p.t, 0))}</td></tr>`).join("")}</tbody></table>`
+      : `<p class="empty">Von dieser Liste ist gerade nichts frei.</p>`)
+    + (bound.length ? `<h3>Hast du, aber gebunden</h3><p class="muted">Diese Karten stecken in einem Besitze-Deck oder werden von einem Wunsch-Deck gebraucht.</p>
+      <table><thead><tr><th>Karte</th><th class="num">noch offen</th><th class="num">in der Sammlung</th></tr></thead><tbody>${
+        bound.map(b => `<tr><td>${esc(b.n)}</td><td class="num">${b.rest}</td><td class="num">${b.owned}</td></tr>`).join("")}</tbody></table>` : "")
+    + (none.length ? `<h3>Nicht in deiner Sammlung</h3><p class="muted">${none.map(esc).join(", ")}</p>` : "");
+}
+$("#fr-in").addEventListener("input", renderFriends);
+$("#fr-clear").addEventListener("click", () => { $("#fr-in").value = ""; renderFriends(); });
+$("#fr-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(frGive); $("#fr-msg").textContent = "Kopiert."; }
+  catch { $("#fr-msg").textContent = "Kopieren nicht möglich."; }
+});
+
 function renderWishAlerts() {
   const a = (D.wish_alerts || []).filter(x => !OWNER || x.owners.includes(OWNER)).reverse();
   $("#wish-alerts").innerHTML = a.length ? `<table><thead><tr><th>Datum</th><th>Karte</th><th class="num">vorher</th><th class="num">nachher</th><th class="num">Änderung</th></tr></thead><tbody>${
@@ -957,10 +1034,10 @@ $("#period").addEventListener("click", e => {
   renderMovers();
 });
 /* ---------- Navigation ---------- */
-const PAGES = ["uebersicht", "karten", "meinedecks", "wunschdecks", "tauschboerse", "verkaufen"];
+const PAGES = ["uebersicht", "karten", "meinedecks", "wunschdecks", "tauschboerse", "verkaufen", "freunde"];
 function currentPage() {
   const h = location.hash.slice(1);
-  if (!PAGES.includes(h) || (h === "meinedecks" && !D.owned) || (h === "wunschdecks" && !D.wishlist) || (h === "tauschboerse" && !D.trades) || (h === "verkaufen" && !D.sell)) return PAGES[0];
+  if (!PAGES.includes(h) || (h === "meinedecks" && !D.owned) || (h === "wunschdecks" && !D.wishlist) || (h === "tauschboerse" && !D.trades) || (h === "verkaufen" && !D.sell) || (h === "freunde" && !D.free)) return PAGES[0];
   return h;
 }
 function showPage() {
@@ -968,7 +1045,7 @@ function showPage() {
   document.querySelectorAll("[data-page]").forEach(el => el.classList.toggle("off-page", el.dataset.page !== page));
   document.querySelectorAll("nav.pages a").forEach(a => {
     const id = a.getAttribute("href").slice(1);
-    a.hidden = (id === "meinedecks" && !D.owned) || (id === "wunschdecks" && !D.wishlist) || (id === "tauschboerse" && !D.trades) || (id === "verkaufen" && !D.sell);
+    a.hidden = (id === "meinedecks" && !D.owned) || (id === "wunschdecks" && !D.wishlist) || (id === "tauschboerse" && !D.trades) || (id === "verkaufen" && !D.sell) || (id === "freunde" && !D.free);
     id === page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   });
   drawCharts();   /* Diagramme brauchen die sichtbare Breite */
@@ -997,7 +1074,7 @@ function renderOwnerSeg() {
 }
 function renderAll(first) {
   CARDS = viewCards();
-  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderOwned(); renderWishlist(); renderWishAlerts(); renderTrades(); renderSell();
+  renderStand(); renderOwnerSeg(); renderHero(); renderMovers(); renderOwned(); renderWishlist(); renderWishAlerts(); renderTrades(); renderSell(); renderFriends();
   first ? setupFilters() : fillFilters();
   renderGrid(); renderBreakdown(); renderAlerts();
   showPage();
